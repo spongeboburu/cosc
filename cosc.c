@@ -650,7 +650,6 @@ cosc_int32 cosc_pattern_char_validate(
     return cosc_type_is_valid(c, 1);
 }
 
-// A successful scan gives the matcher a bounded length and paired delimiters.
 static cosc_int32 cosc_pattern_length(
     const char *s,
     cosc_int32 s_n,
@@ -817,7 +816,6 @@ cosc_int32 cosc_pattern_match(
     cosc_int32 pattern_n
 )
 {
-    // A NULL pointer is only valid with a length <= 0, i.e. empty.
     if (!s)
         s_n = 0;
     if (!pattern)
@@ -2104,9 +2102,41 @@ cosc_int32 cosc_read_message(
 
 #ifdef __cplusplus
 #include <cstdio>
+#include <climits>
 #else
 #include <stdio.h>
+#include <limits.h>
 #endif
+
+#ifdef COSC_NOINT64
+#define COSC_DUMP_INT(v_) ((long)(v_))
+#define COSC_DUMP_UINT(v_) ((unsigned long)(v_))
+#define COSC_DUMP_D "%ld"
+#define COSC_DUMP_U "%lu"
+#define COSC_DUMP_X2 "%02lx"
+#define COSC_DUMP_X8 "%08lx"
+#else
+#define COSC_DUMP_INT(v_) ((long long)(v_))
+#define COSC_DUMP_UINT(v_) ((unsigned long long)(v_))
+#define COSC_DUMP_D "%lld"
+#define COSC_DUMP_U "%llu"
+#define COSC_DUMP_X2 "%02llx"
+#define COSC_DUMP_X8 "%08llx"
+#endif
+
+static int cosc_dump_precision(cosc_int32 length)
+{
+    if (length <= 0)
+        return 0;
+    return length > INT_MAX ? INT_MAX : (int)length;
+}
+
+static cosc_int32 cosc_dump_add(cosc_int32 len, cosc_int32 add)
+{
+    if (add < 0)
+        return len;
+    return add > COSC_SIZE_MAX - len ? COSC_SIZE_MAX : len + add;
+}
 
 cosc_int32 cosc_value_dump(
     char *s,
@@ -2121,55 +2151,69 @@ cosc_int32 cosc_value_dump(
         n = 0;
     }
     if (!value)
-        return snprintf(s, n, "NULL");
+        return cosc_dump_add(0, snprintf(s, n, "NULL"));
     switch (type)
     {
-    case 'i': return snprintf(s, n, "%d", value->i);
+    case 'i': return cosc_dump_add(0, snprintf(s, n, COSC_DUMP_D, COSC_DUMP_INT(value->i)));
 #ifdef COSC_NOFLOAT32
-    case 'f': return snprintf(s, n, "0x%08x", value->f);
+    case 'f': return cosc_dump_add(0, snprintf(s, n, "0x" COSC_DUMP_X8, COSC_DUMP_UINT(value->f)));
 #else
-    case 'f': return snprintf(s, n, "%f", value->f);
+    case 'f': return cosc_dump_add(0, snprintf(s, n, "%f", (double)value->f));
 #endif
     case 'S':
     case 's':
-    {
-        cosc_int32 length = value->s.length > 0 ? value->s.length : 0;
-        return snprintf(s, n, "\"%.*s\"", length, value->s.s ? value->s.s : "");
-    }
+        return cosc_dump_add(0, snprintf(s, n, "\"%.*s\"",
+            cosc_dump_precision(value->s.length), value->s.s ? value->s.s : ""));
 #ifdef COSC_NOINT64
-    case 'h': return snprintf(s, n, "0x%08x %08x", COSC_64BITS_HI(&value->h), COSC_64BITS_LO(&value->h));
-    case 't': return snprintf(s, n, "0x%08x %08x", COSC_64BITS_HI(&value->t), COSC_64BITS_LO(&value->t));
+    case 'h': return cosc_dump_add(0, snprintf(s, n, "0x" COSC_DUMP_X8 " " COSC_DUMP_X8,
+        COSC_DUMP_UINT(COSC_64BITS_HI(&value->h)), COSC_DUMP_UINT(COSC_64BITS_LO(&value->h))));
+    case 't': return cosc_dump_add(0, snprintf(s, n, "0x" COSC_DUMP_X8 " " COSC_DUMP_X8,
+        COSC_DUMP_UINT(COSC_64BITS_HI(&value->t)), COSC_DUMP_UINT(COSC_64BITS_LO(&value->t))));
 #else
-    case 'h': return snprintf(s, n, "%lld", (long long)value->h);
-    case 't': return snprintf(s, n, "%llu", (unsigned long long)value->t);
+    case 'h': return cosc_dump_add(0, snprintf(s, n, COSC_DUMP_D, COSC_DUMP_INT(value->h)));
+    case 't': return cosc_dump_add(0, snprintf(s, n, COSC_DUMP_U, COSC_DUMP_UINT(value->t)));
 #endif
 #ifdef COSC_NOFLOAT64
-    case 'd': return snprintf(s, n, "0x%08x %08x", COSC_64BITS_HI(&value->d), COSC_64BITS_LO(&value->d));
+    case 'd': return cosc_dump_add(0, snprintf(s, n, "0x" COSC_DUMP_X8 " " COSC_DUMP_X8,
+        COSC_DUMP_UINT(COSC_64BITS_HI(&value->d)), COSC_DUMP_UINT(COSC_64BITS_LO(&value->d))));
 #else
-    case 'd': return snprintf(s, n, "%f", value->d);
+    case 'd': return cosc_dump_add(0, snprintf(s, n, "%f", (double)value->d));
 #endif
     case 'c':
         if (value->c >= 32 && value->c < 127)
-            return snprintf(s, n, "'%c'", value->c);
-        return snprintf(s, n, "'0x%02x'", (unsigned char)value->c);
-    case 'r': return snprintf(s, n, "%u", value->r);
-    case 'm': return snprintf(s, n, "{0x%02x 0x%02x 0x%02x 0x%02x}", value->m[0], value->m[1], value->m[2], value->m[3]);
-    case 'T': return snprintf(s, n, "true");
-    case 'F': return snprintf(s, n, "false");
-    case 'N': return snprintf(s, n, "nil");
-    case 'I': return snprintf(s, n, "inf");
+            return cosc_dump_add(0, snprintf(s, n, "'%c'", (int)value->c));
+        return cosc_dump_add(0, snprintf(s, n, "'0x" COSC_DUMP_X2 "'", COSC_DUMP_UINT(value->c & 0xff)));
+    case 'r': return cosc_dump_add(0, snprintf(s, n, COSC_DUMP_U, COSC_DUMP_UINT(value->r)));
+    case 'm': return cosc_dump_add(0, snprintf(s, n,
+        "{0x" COSC_DUMP_X2 " 0x" COSC_DUMP_X2 " 0x" COSC_DUMP_X2 " 0x" COSC_DUMP_X2 "}",
+        COSC_DUMP_UINT(value->m[0]), COSC_DUMP_UINT(value->m[1]),
+        COSC_DUMP_UINT(value->m[2]), COSC_DUMP_UINT(value->m[3])));
+    case 'T': return cosc_dump_add(0, snprintf(s, n, "true"));
+    case 'F': return cosc_dump_add(0, snprintf(s, n, "false"));
+    case 'N': return cosc_dump_add(0, snprintf(s, n, "nil"));
+    case 'I': return cosc_dump_add(0, snprintf(s, n, "inf"));
     }
 
     if (type == 'b')
     {
         cosc_int32 size = value->b.size > 0 ? value->b.size : 0;
-        cosc_int32 len = snprintf(s, n, "(%d){", size);
+        cosc_int32 len = cosc_dump_add(0, snprintf(s, n, "(" COSC_DUMP_D "){", COSC_DUMP_INT(size)));
         for (cosc_int32 i = 0; i < size; i++)
-            len += snprintf(len < n ? s + len : 0, len < n ? n - len : 0,
-                i ? " %02x" : "%02x",
-                value->b.b ? ((const unsigned char *)value->b.b)[i] : 0);
-        len += snprintf(len < n ? s + len : 0, len < n ? n - len : 0, "}");
-        return len;
+        {
+            if (len >= n)
+            {
+                // Truncated: count the remaining bytes, 3 characters each
+                // (2 for the first byte), without formatting them.
+                cosc_int32 rest = size - i;
+                cosc_int32 add = rest > (COSC_SIZE_MAX - len) / 3 ? COSC_SIZE_MAX : rest * 3 - (i ? 0 : 1);
+                len = cosc_dump_add(len, add);
+                break;
+            }
+            len = cosc_dump_add(len, snprintf(s + len, n - len,
+                i ? " " COSC_DUMP_X2 : COSC_DUMP_X2,
+                COSC_DUMP_UINT(value->b.b ? ((const unsigned char *)value->b.b)[i] : 0)));
+        }
+        return cosc_dump_add(len, snprintf(len < n ? s + len : 0, len < n ? n - len : 0, "}"));
     }
 
     if (s && n > 0)
@@ -2189,21 +2233,19 @@ cosc_int32 cosc_message_dump(
         n = 0;
     }
     if (!message)
-        return snprintf(s, n, "NULL");
+        return cosc_dump_add(0, snprintf(s, n, "NULL"));
     cosc_int32 value_count = cosc_typetag_payload(0, 0, message->typetag, message->typetag_n, 0);
     if (value_count < 0)
         value_count = 0;
     else if (value_count > message->values_n)
         value_count = message->values_n;
-    cosc_int32 len = 0;
-    len += snprintf(
-        len < n ? s + len : 0, len < n ? n - len : 0, "<\"%.*s\" \"%.*s\" (%d)[",
-        message->address_n > 0 ? message->address_n : 0,
+    cosc_int32 len = cosc_dump_add(0, snprintf(s, n,
+        "<\"%.*s\" \"%.*s\" (" COSC_DUMP_D ")[",
+        cosc_dump_precision(message->address_n),
         message->address ? message->address : "",
-        message->typetag_n > 0 ? message->typetag_n : 0,
+        cosc_dump_precision(message->typetag_n),
         message->typetag ? message->typetag : "",
-        value_count
-    );
+        COSC_DUMP_INT(value_count)));
     cosc_int32 tindex = 0;
     for (cosc_int32 i = 0; i < value_count; i++)
     {
@@ -2212,17 +2254,23 @@ cosc_int32 cosc_message_dump(
         if (tindex >= message->typetag_n)
             break;
         if (i > 0)
-            len += snprintf(len < n ? s + len : 0, len < n ? n - len : 0, ", ");
-        len += cosc_value_dump(
+            len = cosc_dump_add(len, snprintf(len < n ? s + len : 0, len < n ? n - len : 0, ", "));
+        len = cosc_dump_add(len, cosc_value_dump(
             len < n ? s + len : 0, len < n ? n - len : 0,
             message->typetag[tindex],
             message->values.read ? message->values.read + i : 0
-        );
+        ));
         tindex++;
     }
-    len += snprintf(len < n ? s + len : 0, len < n ? n - len : 0, "]>");
-    return len;
+    return cosc_dump_add(len, snprintf(len < n ? s + len : 0, len < n ? n - len : 0, "]>"));
 }
+
+#undef COSC_DUMP_INT
+#undef COSC_DUMP_UINT
+#undef COSC_DUMP_D
+#undef COSC_DUMP_U
+#undef COSC_DUMP_X2
+#undef COSC_DUMP_X8
 
 #endif /* !COSC_NODUMP && !COSC_NOSTDLIB */
 
@@ -3140,8 +3188,6 @@ cosc_int32 cosc_reader_end_message(
                 cosc_serial_next_msgtype(serial);
         }
     }
-    // A size prefix defines the extent: skip any unread bytes so the
-    // parent continues right after the message.
     if (serial->level > 0 || (serial->flags & COSC_SERIAL_PSIZE))
     {
         struct cosc_level *level = &serial->levels[serial->level];
@@ -3193,7 +3239,6 @@ cosc_int32 cosc_reader_end_blob(
         return COSC_EINVAL;
     if (serial->level < 0 || serial->levels[serial->level].type != COSC_LEVEL_TYPE_BLOB)
         return COSC_ELEVELTYPE;
-    // cosc_reader_start_blob() verified that the padding fits.
     cosc_int32 pad = COSC_PAD(serial->levels[serial->level].size_max);
     serial->levels[serial->level].size_max += pad;
     cosc_int32 sz = serial->levels[serial->level].size_max - serial->levels[serial->level].size;

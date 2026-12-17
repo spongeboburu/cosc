@@ -189,8 +189,6 @@ endif()
 
 include(ExternalProject)
 
-include_directories(${CMAKE_CURRENT_SOURCE_DIR})
-
 # Static.
 add_library(cosc-static STATIC ${CMAKE_CURRENT_SOURCE_DIR}/cosc.c)
 set_target_properties(
@@ -199,6 +197,7 @@ set_target_properties(
     POSITION_INDEPENDENT_CODE TRUE
     )
 cosc_apply_definitions(cosc-static)
+target_include_directories(cosc-static PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(cosc-static PUBLIC ${targets_compile_options})
 if(NOT COSC_BUILD_STATIC)
     set_target_properties(cosc-static PROPERTIES EXCLUDE_FROM_ALL TRUE)
@@ -219,12 +218,20 @@ else()
         POSITION_INDEPENDENT_CODE TRUE
         )
 endif()
-cosc_apply_definitions(cosc-shared -DCOSC_BUILD_SHARED)
+cosc_apply_definitions(cosc-shared)
+target_include_directories(cosc-shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(cosc-shared PRIVATE COSC_BUILD_SHARED)
 target_compile_options(cosc-shared PUBLIC ${targets_compile_options})
 target_link_options(cosc-shared PRIVATE ${targets_link_options})
 if(NOT COSC_BUILD_SHARED)
     set_target_properties(cosc-shared PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
+
+set_target_properties(
+    cosc-static cosc-shared PROPERTIES
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    )
 
 #
 # Examples.
@@ -240,11 +247,13 @@ foreach(option COSC_NOWRITER COSC_NOREADER COSC_NODUMP COSC_NOSTDLIB
     endif()
 endforeach()
 if(EMSCRIPTEN)
-elseif(examples_unsupported)
-    list(JOIN examples_unsupported ", " examples_unsupported)
-    message(STATUS "Skipping examples, not supported with: ${examples_unsupported}")
-else()
+    list(APPEND examples_unsupported EMSCRIPTEN)
+endif()
+if(NOT examples_unsupported)
     include(${CMAKE_CURRENT_SOURCE_DIR}/examples/examples.cmake)
+elseif(COSC_BUILD_EXAMPLES)
+    list(JOIN examples_unsupported ", " examples_unsupported)
+    message(FATAL_ERROR "COSC_BUILD_EXAMPLES is not supported with: ${examples_unsupported}")
 endif()
 
 #
@@ -252,6 +261,8 @@ endif()
 #
 if(NOT EMSCRIPTEN)
     include(${CMAKE_CURRENT_SOURCE_DIR}/unit_tests/unit_tests.cmake)
+elseif(COSC_BUILD_TESTS)
+    message(FATAL_ERROR "COSC_BUILD_TESTS is not supported with: EMSCRIPTEN")
 endif()
 
 find_package(Doxygen)

@@ -77,23 +77,25 @@
  */
 
 /**
- * Used to declare linkage for functions.
+ * Linkage for the API functions.
  * @def COSC_API
+ *
+ * When @ref COSC_BUILD_SHARED is defined (compiling the shared library)
+ * the functions are exported. Otherwise COSC_API is empty. Define
+ * COSC_API before including cosc.h to override.
  */
 
 #ifndef COSC_API
 #ifdef COSC_BUILD_SHARED
-#ifdef _MSC_VER
+#if defined(_WIN32) || defined(__CYGWIN__)
 #define COSC_API __declspec(dllexport)
+#elif defined(__clang__) || defined(__GNUC__)
+#define COSC_API __attribute__ ((visibility ("default")))
 #else
 #define COSC_API
 #endif
 #else /* COSC_BUILD_SHARED */
-#if defined(__clang__) || defined(__GNUC__)
-#define COSC_API __attribute__ ((visibility ("hidden")))
-#else
 #define COSC_API
-#endif
 #endif /* COSC_BUILD_SHARED */
 #endif /* COSC_API */
 
@@ -1812,9 +1814,12 @@ COSC_API cosc_int32 cosc_read_message(
  * @param n Store at most this many bytes to @p s.
  * @param type The OSC typetag type.
  * @param value The value.
- * @returns The length of the string, excluding the zero terminator.
- * @note The returned length may be greater than or equal to @p n indicating
- * that the string was truncated.
+ * @returns The length of the complete dump, excluding the zero
+ * terminator, even if it was truncated to fit @p n. A value >= @p n
+ * means the output was truncated. With @p s NULL or @p n <= 0 nothing
+ * is written and the required length is returned. Lengths above
+ * @ref COSC_SIZE_MAX are reported as @ref COSC_SIZE_MAX.
+ * @note An unknown @p type gives an empty string and returns 0.
  * @remark This function is not available if @ref COSC_NOSTDLIB or @ref COSC_NODUMP
  * were defined when compiling.
  */
@@ -1830,9 +1835,11 @@ COSC_API cosc_int32 cosc_value_dump(
  * @param[out] s If non-NULL store to this string.
  * @param n Store at most this many bytes to @p s.
  * @param message The message.
- * @returns The length of the string, excluding the zero terminator.
- * @note The returned length may be greater than or equal to @p n indicating
- * that the string was truncated.
+ * @returns The length of the complete dump, excluding the zero
+ * terminator, even if it was truncated to fit @p n. A value >= @p n
+ * means the output was truncated. With @p s NULL or @p n <= 0 nothing
+ * is written and the required length is returned. Lengths above
+ * @ref COSC_SIZE_MAX are reported as @ref COSC_SIZE_MAX.
  * @remark This function is not available if @ref COSC_NOSTDLIB or @ref COSC_NODUMP
  * were defined when compiling.
  */

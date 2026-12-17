@@ -74,7 +74,7 @@ function(add_unit_test unit_test_name suffix)
         ${executable_name} PROPERTIES
         EXCLUDE_FROM_ALL TRUE
         )
-    target_include_directories(${executable_name} PUBLIC ${install_dir}/include)
+    target_include_directories(${executable_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${install_dir}/include)
     cosc_apply_definitions(${executable_name} ${ARGN})
     target_link_libraries(${executable_name} PUBLIC ${install_dir}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}cmocka-static${CMAKE_STATIC_LIBRARY_SUFFIX})
     add_dependencies(${executable_name} cmocka)
