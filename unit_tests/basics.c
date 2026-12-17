@@ -521,7 +521,8 @@ static void test_string_null(void **state)
     assert_int_equal(ret, 8);
     ret = cosc_read_string(buffer, sizeof(buffer), 0, 0, NULL);
     assert_int_equal(ret, 8);
-    ret = cosc_write_string(buffer, sizeof(buffer), NULL, 1024, 0);
+    // NULL is only valid with a length <= 0.
+    ret = cosc_write_string(buffer, sizeof(buffer), NULL, 0, 0);
     assert_int_equal(ret, 4);
     ret = cosc_read_string(buffer, sizeof(buffer), 0, 0, &len);
     assert_int_equal(ret, 4);

@@ -200,7 +200,7 @@ inline static cosc_uint64 cosc_load_uint64(
 #endif
 }
 
-#if defined(COSC_NOINT64) || defined(COSC_NOTIMETAG)
+#if defined(COSC_NOINT64) && !defined(COSC_NOTIMETAG)
 
 static struct cosc_64bits cosc_mul64(
     cosc_uint32 a,
@@ -279,11 +279,7 @@ static void cosc_add64(struct cosc_64bits *augend, cosc_uint32 addend)
     COSC_64BITS_LO(augend) += addend;
 }
 
-#endif /* COSC_NOINT64 || COSC_NOTIMETAG */
-
-#ifndef COSC_NOPATTERN
-
-#endif /* !COSC_NOPATTERN */
+#endif /* COSC_NOINT64 && !COSC_NOTIMETAG */
 
 static cosc_int32 cosc_type_is_valid(
     cosc_int32 type,
@@ -821,8 +817,11 @@ cosc_int32 cosc_pattern_match(
     cosc_int32 pattern_n
 )
 {
-    if (!s || !pattern)
-        return (s_n <= 0 || !s || !*s) && (pattern_n <= 0 || !pattern || !*pattern);
+    // A NULL pointer is only valid with a length <= 0, i.e. empty.
+    if (!s)
+        s_n = 0;
+    if (!pattern)
+        pattern_n = 0;
 
     cosc_int32 length = cosc_pattern_length(pattern, pattern_n, 0);
     if (length < 0)
@@ -1352,15 +1351,12 @@ cosc_int32 cosc_write_string(
     cosc_int32 len = 0, pad;
     if (buffer)
     {
-        if (value)
+        while (len < value_n && value[len] != 0)
         {
-            while (len < value_n && value[len] != 0)
-            {
-                if (len >= size)
-                    return COSC_EOVERRUN;
-                ((char *)buffer)[len] = value[len];
-                len++;
-            }
+            if (len >= size)
+                return COSC_EOVERRUN;
+            ((char *)buffer)[len] = value[len];
+            len++;
         }
         pad = COSC_PADMUST(len);
         if (len > COSC_SIZE_MAX - pad)
@@ -1371,9 +1367,8 @@ cosc_int32 cosc_write_string(
     }
     else
     {
-        if (value)
-            while (len < value_n && value[len] != 0)
-                len++;
+        while (len < value_n && value[len] != 0)
+            len++;
         pad = COSC_PADMUST(len);
         if (len > COSC_SIZE_MAX - pad)
             return COSC_ESIZEMAX;
@@ -1542,7 +1537,9 @@ cosc_int32 cosc_write_bundle(
     cosc_int32 req = psize != 0 ? 20 : 16;
     if (psize > 0)
     {
-        if (psize < 16 || COSC_PAD(psize) || psize > COSC_SIZE_MAX - 4)
+        if (psize > COSC_SIZE_MAX - 4)
+            return COSC_ESIZEMAX;
+        if (psize < 16 || COSC_PAD(psize))
             return COSC_EPSIZE;
     }
     if (buffer)
@@ -1576,7 +1573,9 @@ cosc_int32 cosc_read_bundle(
     if (psize)
     {
         *psize = cosc_load_int32(buffer);
-        if (*psize < 16 || *psize > COSC_SIZE_MAX - 4 || COSC_PAD(*psize))
+        if (*psize > COSC_SIZE_MAX - 4)
+            return COSC_ESIZEMAX;
+        if (*psize < 16 || COSC_PAD(*psize))
             return COSC_EPSIZE;
         if (*psize > size - 4)
             return COSC_EOVERRUN;
@@ -1631,7 +1630,7 @@ cosc_int32 cosc_write_signature(
     req += sz;
     if (psize > 0)
     {
-        if (psize < req - 4 || COSC_PAD(psize) || psize > COSC_SIZE_MAX - 4)
+        if (psize < req - 4 || COSC_PAD(psize))
             return COSC_EPSIZE;
         if (buffer)
             cosc_store_int32(buffer, psize);
@@ -1664,7 +1663,9 @@ cosc_int32 cosc_read_signature(
     if (psize)
     {
         *psize = cosc_load_int32(buffer);
-        if (*psize < 8 || *psize > COSC_SIZE_MAX - 4 || COSC_PAD(*psize))
+        if (*psize > COSC_SIZE_MAX - 4)
+            return COSC_ESIZEMAX;
+        if (*psize < 8 || COSC_PAD(*psize))
             return COSC_EPSIZE;
         if (*psize > size - 4)
             return COSC_EOVERRUN;
@@ -1889,6 +1890,7 @@ cosc_int32 cosc_read_values(
 #ifndef COSC_NOARRAY
     cosc_int32 array_start = 0;
     cosc_int32 payload = 0;
+#else
     (void)exit_early;
 #endif
     if (types_n <= 0 || *types == 0)
@@ -1970,10 +1972,15 @@ cosc_int32 cosc_write_message(
 )
 {
     cosc_int32 req = 0, sz;
-    struct cosc_message tmp_message = {0, 0, 0, 0, {0}, 0};
+    struct cosc_message tmp_message = {0, 0, ",", 1, {0}, 0};
 
     if (!message)
         message = &tmp_message;
+    if (!cosc_typetag_validate(message->typetag, message->typetag_n, 0))
+    {
+        if (value_count) *value_count = 0;
+        return COSC_ETYPE;
+    }
     sz = cosc_write_signature(
         buffer ? buffer : 0, buffer ? size - req : 0,
         message->address, message->address_n,
@@ -2010,7 +2017,12 @@ cosc_int32 cosc_write_message(
     req += sz;
     if (psize > 0)
     {
-        if (psize < req - 4 || COSC_PAD(psize) || psize > COSC_SIZE_MAX - 4)
+        if (psize > COSC_SIZE_MAX - 4)
+        {
+            if (value_count) *value_count = 0;
+            return COSC_ESIZEMAX;
+        }
+        if (psize < req - 4 || COSC_PAD(psize))
         {
             if (value_count) *value_count = 0;
             return COSC_EPSIZE;
@@ -2058,6 +2070,11 @@ cosc_int32 cosc_read_message(
     {
         if (value_count) *value_count = 0;
         return COSC_ESIZEMAX;
+    }
+    if (!cosc_typetag_validate(message->typetag, message->typetag_n, 0))
+    {
+        if (value_count) *value_count = 0;
+        return COSC_ETYPE;
     }
     req += sz;
     buffer = (const char *)buffer + sz;
@@ -2223,16 +2240,20 @@ static void cosc_serial_setup(
     cosc_uint32 flags
 )
 {
+    if (buffer_size < 0)
+        buffer_size = 0;
+    else if (buffer_size > COSC_SIZE_MAX)
+        buffer_size = COSC_SIZE_MAX;
     if (wbuffer)
     {
         serial->wbuffer = (unsigned char *)wbuffer;
-        serial->buffer_size = wbuffer ? (buffer_size < COSC_SIZE_MAX ? buffer_size : COSC_SIZE_MAX) : 0;
+        serial->buffer_size = buffer_size;
         serial->rbuffer = 0;
     }
     else
     {
         serial->rbuffer = (const unsigned char *)rbuffer;
-        serial->buffer_size = rbuffer ? (buffer_size < COSC_SIZE_MAX ? buffer_size : COSC_SIZE_MAX) : 0;
+        serial->buffer_size = rbuffer ? buffer_size : 0;
         serial->wbuffer = 0;
     }
     serial->levels = levels;
@@ -2427,6 +2448,8 @@ static cosc_int32 cosc_serial_repeat(
     if (buffer[offset] != '[')
         return COSC_EMSGTYPE;
     serial->levels[serial->level].ttindex = offset - serial->levels[serial->level].ttstart;
+#else
+    (void)serial;
 #endif
     return 0;
 }
@@ -2560,7 +2583,7 @@ cosc_int32 cosc_writer_start_message(
         return typetag_size;
     req += typetag_size;
     if (use_psize)
-        cosc_store_int32(serial->wbuffer + offset, req);
+        cosc_store_int32(serial->wbuffer + offset, req - 4);
     cosc_int32 level = cosc_serial_start_level(serial, COSC_LEVEL_TYPE_MESSAGE);
     if (level < 0)
         return level;
@@ -2822,6 +2845,7 @@ cosc_int32 cosc_writer_value(
     case 'c': return cosc_writer_char(serial, value ? value->c : 0);
     case 'r': return cosc_writer_uint32(serial, value ? value->r : 0);
     case 'm': return cosc_writer_midi(serial, value ? value->m : 0);
+    case '[':
     case 'T':
     case 'F':
     case 'N':
@@ -2920,6 +2944,8 @@ cosc_int32 cosc_writer_repeat(
     struct cosc_serial *serial
 )
 {
+    if (!COSC_SERIAL_ISWRITER(serial))
+        return COSC_EINVAL;
     return cosc_serial_repeat(serial);
 }
 
@@ -3050,12 +3076,9 @@ cosc_int32 cosc_reader_start_message(
     if (typetag_size < 0)
         return typetag_size;
     const char *types = (const char *)serial->rbuffer + offset + req;
-#ifndef COSC_NOARRAY
     // The string reader has already verified the terminating null.
-    for (cosc_int32 i = 0; types[i]; i++)
-        if (types[i] == ']' && types[i + 1])
-            return COSC_ETYPE;
-#endif
+    if (!cosc_typetag_validate(types, typetag_size, 0))
+        return COSC_ETYPE;
     if (typetag)
         *typetag = types;
     req += typetag_size;
@@ -3117,6 +3140,14 @@ cosc_int32 cosc_reader_end_message(
                 cosc_serial_next_msgtype(serial);
         }
     }
+    // A size prefix defines the extent: skip any unread bytes so the
+    // parent continues right after the message.
+    if (serial->level > 0 || (serial->flags & COSC_SERIAL_PSIZE))
+    {
+        struct cosc_level *level = &serial->levels[serial->level];
+        add += level->size_max - level->size;
+        level->size = level->size_max;
+    }
     cosc_serial_end_level(serial);
     return add;
 }
@@ -3137,8 +3168,10 @@ cosc_int32 cosc_reader_start_blob(
     cosc_int32 sz = cosc_read_int32(serial->rbuffer + offset, available, &psize);
     if (sz < 0)
         return sz;
-    if (psize < 0 || psize > COSC_SIZE_MAX - 4)
+    if (psize < 0)
         return COSC_EPSIZE;
+    if (psize > COSC_SIZE_MAX - 4)
+        return COSC_ESIZEMAX;
     cosc_int32 pad = COSC_PAD(psize);
     if (psize > available - pad - 4)
         return COSC_EOVERRUN;
@@ -3160,9 +3193,8 @@ cosc_int32 cosc_reader_end_blob(
         return COSC_EINVAL;
     if (serial->level < 0 || serial->levels[serial->level].type != COSC_LEVEL_TYPE_BLOB)
         return COSC_ELEVELTYPE;
+    // cosc_reader_start_blob() verified that the padding fits.
     cosc_int32 pad = COSC_PAD(serial->levels[serial->level].size_max);
-    if (serial->levels[serial->level].size_max > COSC_SIZE_MAX - pad)
-        return COSC_ESIZEMAX;
     serial->levels[serial->level].size_max += pad;
     cosc_int32 sz = serial->levels[serial->level].size_max - serial->levels[serial->level].size;
     serial->levels[serial->level].size = serial->levels[serial->level].size_max;
@@ -3329,8 +3361,6 @@ cosc_int32 cosc_reader_value(
     union cosc_value discard;
     if (!value)
         value = &discard;
-    if (!COSC_SERIAL_ISREADER(serial))
-        return COSC_EINVAL;
     switch (type)
     {
     case 'i': return cosc_reader_int32(serial, &value->i);
@@ -3339,7 +3369,7 @@ cosc_int32 cosc_reader_value(
     case 'S':
         value->s.s = (const char *)serial->rbuffer + cosc_serial_get_offset(serial);
         return cosc_reader_string(serial, 0, 0, &value->s.length);
-    case 'b': return cosc_reader_blob(serial, 0, 0, value ? &value->b.b : 0, value ? &value->b.size : 0);
+    case 'b': return cosc_reader_blob(serial, 0, 0, &value->b.b, &value->b.size);
     case 'h': return cosc_reader_int64(serial, &value->h);
     case 't': return cosc_reader_uint64(serial, &value->t);
     case 'd': return cosc_reader_float64(serial, &value->d);
@@ -3447,6 +3477,8 @@ cosc_int32 cosc_reader_repeat(
     struct cosc_serial *serial
 )
 {
+    if (!COSC_SERIAL_ISREADER(serial))
+        return COSC_EINVAL;
     return cosc_serial_repeat(serial);
 }
 

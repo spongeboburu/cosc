@@ -163,7 +163,8 @@ int main(int argc, char *argv[])
     );
 
     // Let's just make sure we have a bundle
-    if (cosc_reader_peek_bundle(&serial, NULL, NULL) < 0)
+    ret = cosc_reader_peek_bundle(&serial, NULL, NULL);
+    if (ret < 0)
     {
         printf("Uh oh, not a bundle? %d\n", ret);
         return 1;

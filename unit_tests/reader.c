@@ -392,7 +392,9 @@ static void test_message_array(void **state)
         assert_int_equal(cosc_serial_get_msgtype(&reader), ']');
         assert_int_equal(cosc_reader_repeat(&reader), 0);
     }
-    assert_int_equal(cosc_reader_end_message(&reader, 1), 0);
+    // The 12 zero bytes after the last member are inside the size prefix.
+    assert_int_equal(cosc_reader_end_message(&reader, 1), 12);
+    assert_int_equal(cosc_serial_get_size(&reader), sizeof(message_array));
 }
 
 static void test_message_end_array_edge_cases(void **state)
@@ -408,14 +410,15 @@ static void test_message_end_array_edge_cases(void **state)
     cosc_reader_setup(&reader, message_empty_array_extra,
         sizeof(message_empty_array_extra), levels, level_max, COSC_SERIAL_PSIZE);
     assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 12);
-    assert_int_equal(cosc_reader_end_message(&reader, 0), 0);
-    assert_int_equal(cosc_serial_get_size(&reader), 12);
+    // The extra bytes are inside the size prefix and are skipped.
+    assert_int_equal(cosc_reader_end_message(&reader, 0), 4);
+    assert_int_equal(cosc_serial_get_size(&reader), 16);
 
     cosc_reader_setup(&reader, message_zero_size_array_extra,
         sizeof(message_zero_size_array_extra), levels, level_max, COSC_SERIAL_PSIZE);
     assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 16);
-    assert_int_equal(cosc_reader_end_message(&reader, 0), 0);
-    assert_int_equal(cosc_serial_get_size(&reader), 16);
+    assert_int_equal(cosc_reader_end_message(&reader, 0), 4);
+    assert_int_equal(cosc_serial_get_size(&reader), 20);
 
     cosc_reader_setup(&reader, message_zero_size_then_value_array,
         sizeof(message_zero_size_then_value_array), levels, level_max, COSC_SERIAL_PSIZE);
@@ -425,8 +428,8 @@ static void test_message_end_array_edge_cases(void **state)
 
     cosc_reader_setup(&reader, message_unmatched_array_end_extra,
         sizeof(message_unmatched_array_end_extra), levels, level_max, COSC_SERIAL_PSIZE);
-    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 12);
-    assert_int_equal(cosc_reader_end_message(&reader, 0), COSC_EMSGTYPE);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), COSC_ETYPE);
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
 }
 #endif
 

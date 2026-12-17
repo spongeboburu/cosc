@@ -179,6 +179,66 @@ static void test_message_prefix_error_count(void **state)
     assert_int_equal(count, 0);
 }
 
+// Sizes above COSC_SIZE_MAX return COSC_ESIZEMAX, invalid sizes COSC_EPSIZE.
+static void test_size_prefix_error_codes(void **state)
+{
+    const cosc_int32 too_big = COSC_SIZE_MAX - 3;
+    struct cosc_message message = {"/x", 2, ",", 1, {.write = NULL}, 0};
+    cosc_int32 count = -1, psize = 0;
+    cosc_uint64 timetag;
+    memset(&timetag, 0, sizeof(timetag));
+
+    // Writing with an explicit psize.
+    assert_int_equal(cosc_write_bundle(buffer, 20, timetag, too_big), COSC_ESIZEMAX);
+    assert_int_equal(cosc_write_bundle(buffer, 20, timetag, 12), COSC_EPSIZE);
+    assert_int_equal(cosc_write_signature(buffer, 20, "/x", 2, ",", 1, too_big), COSC_ESIZEMAX);
+    assert_int_equal(cosc_write_message(buffer, 20, &message, too_big, &count), COSC_ESIZEMAX);
+    assert_int_equal(count, 0);
+    assert_int_equal(cosc_write_message(buffer, 20, &message, 4, NULL), COSC_EPSIZE);
+
+    // Reading a size prefix.
+    memset(buffer, 0, 32);
+    memcpy(buffer + 4, "#bundle", 8);
+    assert_int_equal(cosc_write_int32(buffer, 4, too_big), 4);
+    assert_int_equal(cosc_read_bundle(buffer, 20, NULL, &psize), COSC_ESIZEMAX);
+    assert_int_equal(cosc_write_int32(buffer, 4, 13), 4);
+    assert_int_equal(cosc_read_bundle(buffer, 20, NULL, &psize), COSC_EPSIZE);
+
+    assert_int_equal(cosc_write_message(buffer, 32, &message, -1, NULL), 12);
+    assert_int_equal(cosc_write_int32(buffer, 4, too_big), 4);
+    assert_int_equal(cosc_read_signature(buffer, 12, NULL, NULL, NULL, NULL, &psize), COSC_ESIZEMAX);
+    assert_int_equal(cosc_read_message(buffer, 12, NULL, &psize, &count, false), COSC_ESIZEMAX);
+    assert_int_equal(cosc_write_int32(buffer, 4, 9), 4);
+    assert_int_equal(cosc_read_signature(buffer, 12, NULL, NULL, NULL, NULL, &psize), COSC_EPSIZE);
+
+#ifndef COSC_NOREADER
+    struct cosc_level levels[2];
+    struct cosc_serial reader;
+
+    // Bundle prefixes through the serial reader.
+    memset(buffer, 0, 32);
+    memcpy(buffer + 4, "#bundle", 8);
+    assert_int_equal(cosc_write_int32(buffer, 4, too_big), 4);
+    cosc_reader_setup(&reader, buffer, 20, levels, 2, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_peek_bundle(&reader, NULL, NULL), COSC_ESIZEMAX);
+    assert_int_equal(cosc_reader_start_bundle(&reader, NULL), COSC_ESIZEMAX);
+    assert_int_equal(cosc_write_int32(buffer, 4, 13), 4);
+    assert_int_equal(cosc_reader_peek_bundle(&reader, NULL, NULL), COSC_EPSIZE);
+    assert_int_equal(cosc_reader_start_bundle(&reader, NULL), COSC_EPSIZE);
+
+    // Blob sizes inside a message with a 'b' type.
+    message.typetag = ",b";
+    message.typetag_n = 2;
+    assert_int_equal(cosc_write_signature(buffer, 32, "/x", 2, ",b", 2, 0), 8);
+    assert_int_equal(cosc_write_int32(buffer + 8, 4, too_big), 4);
+    cosc_reader_setup(&reader, buffer, 32, levels, 2, 0);
+    assert_int_equal(cosc_reader_start_message(&reader, NULL, NULL, NULL, NULL), 8);
+    assert_int_equal(cosc_reader_start_blob(&reader, NULL), COSC_ESIZEMAX);
+    assert_int_equal(cosc_write_int32(buffer + 8, 4, -1), 4);
+    assert_int_equal(cosc_reader_start_blob(&reader, NULL), COSC_EPSIZE);
+#endif
+}
+
 static void test_message_psize_bounds_values(void **state)
 {
     cosc_int32 value_count = 0;
@@ -241,6 +301,7 @@ int main(void)
         cmocka_unit_test_setup(test_message_error_count, func_setup),
         cmocka_unit_test_setup(test_message_prefix_error_count, func_setup),
         cmocka_unit_test_setup(test_message_psize_bounds_values, func_setup),
+        cmocka_unit_test_setup(test_size_prefix_error_codes, func_setup),
 #if !defined(COSC_NOSTDLIB) && !defined(COSC_NODUMP)
 #ifndef COSC_NOINT64
         cmocka_unit_test_setup(test_dump_int64_limits, func_setup),

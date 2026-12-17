@@ -28,12 +28,24 @@ project(
     )
 
 option(COSC_ENABLE_CXX "Enable C++." OFF)
+option(COSC_ENABLE_CXX20 "Enable C++20 features." OFF)
+
+# Standards apply to every target: library, examples and unit tests.
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
 if(COSC_ENABLE_CXX)
     enable_language(CXX)
     set_source_files_properties(cosc.c PROPERTIES LANGUAGE CXX)
     list(APPEND CMAKE_CXX_SOURCE_FILE_EXTENSIONS c)
+    if(COSC_ENABLE_CXX20)
+        set(CMAKE_CXX_STANDARD 20)
+    else()
+        set(CMAKE_CXX_STANDARD 11)
+    endif()
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
 endif()
-option(COSC_ENABLE_CXX20 "Enable C++20 features." OFF)
 
 set(targets_compile_definitions)
 set(targets_compile_options)
@@ -214,24 +226,24 @@ if(NOT COSC_BUILD_SHARED)
     set_target_properties(cosc-shared PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
 
-if(COSC_ENABLE_CXX)
-    if(COSC_ENABLE_CXX20)
-        set_target_properties(cosc-static PROPERTIES LANGUAGE CXX CXX_STANDARD 20)
-        set_target_properties(cosc-shared PROPERTIES LANGUAGE CXX CXX_STANDARD 20)
-    else()
-        set_target_properties(cosc-static PROPERTIES LANGUAGE CXX CXX_STANDARD 11)
-        set_target_properties(cosc-shared PROPERTIES LANGUAGE CXX CXX_STANDARD 11)
-    endif()
-else()
-    set_target_properties(cosc-static PROPERTIES LANGUAGE C C_STANDARD 99)
-    set_target_properties(cosc-shared PROPERTIES LANGUAGE C C_STANDARD 99)
-endif()
-
 #
 # Examples.
 #
 #
-if(NOT EMSCRIPTEN)
+# The examples use the writer, reader, dump functions, timetags and
+# native 32/64-bit types, so they are only built when all are enabled.
+set(examples_unsupported)
+foreach(option COSC_NOWRITER COSC_NOREADER COSC_NODUMP COSC_NOSTDLIB
+        COSC_NOTIMETAG COSC_NOINT64 COSC_NOFLOAT32 COSC_NOFLOAT64)
+    if(${option})
+        list(APPEND examples_unsupported ${option})
+    endif()
+endforeach()
+if(EMSCRIPTEN)
+elseif(examples_unsupported)
+    list(JOIN examples_unsupported ", " examples_unsupported)
+    message(STATUS "Skipping examples, not supported with: ${examples_unsupported}")
+else()
     include(${CMAKE_CURRENT_SOURCE_DIR}/examples/examples.cmake)
 endif()
 
