@@ -78,6 +78,21 @@ static void test_nonterminal_array(void **state)
 #endif
 }
 
+static void test_payload_free_tags(void **state)
+{
+    union cosc_value values[2] = {{.i = 7}, {.i = 9}};
+    cosc_int32 count;
+    assert_int_equal(cosc_read_values(buffer, 0, ",TFNI", 5, values, 2, &count, false), 0);
+    assert_int_equal(count, 0);
+    assert_int_equal(values[0].i, 7);
+    assert_int_equal(cosc_read_values(buffer, 4, ",iTFNI", 6, values, 2, &count, false), 4);
+    assert_int_equal(count, 1);
+    assert_int_equal(values[0].i, 0);
+    assert_int_equal(values[1].i, 9);
+    assert_int_equal(cosc_read_value(buffer, 0, 'T', &values[1]), 0);
+    assert_int_equal(values[1].i, 0);
+}
+
 static void test_without_array(void **state)
 {
     cosc_int32 ret;
@@ -200,6 +215,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup(test_without_array, func_setup),
+        cmocka_unit_test_setup(test_payload_free_tags, func_setup),
         cmocka_unit_test_setup(test_values_size_limit, func_setup),
         cmocka_unit_test_setup(test_nonterminal_array, func_setup),
 #ifndef COSC_NOARRAY

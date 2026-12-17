@@ -89,7 +89,7 @@ int main(int argc, char *argv[])
 
     // Dump the message to a string.
     char tmps[1024];
-    cosc_message_dump(tmps, sizeof(tmps), &message);
+    cosc_message_dump(tmps, sizeof(tmps), &message, value_count);
     printf("%s\n", tmps);
     return 0;
 }

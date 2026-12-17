@@ -165,6 +165,17 @@ Type overrides (also at compile and first include time):
 - `COSC_TYPE_FLOAT64` used to override typedef cosc_float64.
 
 
+## Pointers and lengths
+
+Passing `NULL` with a positive length, size or capacity has undefined
+behavior unless the function explicitly allows it. For example,
+`cosc_address_validate(NULL, 0, &invalid)` checks an empty address and
+reports index 0. Passing `NULL` with a positive address length violates
+the caller's contract.
+
+The API documents exceptions such as sizing a write with a `NULL`
+destination, discarding decoded values and writing zero-filled blobs.
+
 ## Example uses
 
 At its lowest level you can just write the raw data:

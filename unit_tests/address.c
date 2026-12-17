@@ -53,6 +53,10 @@ static void test_address_invalid(void **state)
     assert_int_equal(invalid, 0);
     assert_false(cosc_address_validate("", 1024, &invalid));
     assert_int_equal(invalid, 0);
+    invalid = -1;
+    assert_false(cosc_address_validate(NULL, 0, &invalid));
+    assert_int_equal(invalid, 0);
+    assert_false(cosc_address_validate(NULL, -1, NULL));
 }
 
 #ifndef COSC_NOPATTERN
@@ -97,6 +101,9 @@ static void test_address_match_literal_B(void **state)
 
 static void test_address_match_equal(void **state)
 {
+    assert_true(cosc_pattern_match(NULL, 0, NULL, 0));
+    assert_true(cosc_pattern_match(NULL, -1, "*", 1));
+    assert_false(cosc_pattern_match("/a", 2, NULL, -1));
     assert_true(cosc_pattern_match("/hello/world", 1024, "/hello/world", 1024));
 }
 

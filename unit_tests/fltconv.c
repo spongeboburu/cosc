@@ -14,7 +14,7 @@
 static const double d[NUM_STATIC_TESTS] = {
     0.0, -0.0, 1.0, -1.0,
     12.34, -12.34, 0.01234, -0.01234,
-    INFINITY, -INFINITY, FP_NAN, -FP_NAN
+    INFINITY, -INFINITY, NAN, -NAN
 };
 
 static const float f[NUM_STATIC_TESTS] = {
@@ -87,6 +87,10 @@ static void test_float64_to_float32_bits(void **state)
         /* Largest finite float32. */
         {0x47efffff, 0xe0000000, 0x7f7fffff},
 #if defined(COSC_NOFLOAT32) || defined(COSC_NOFLOAT64)
+        {0x7ff00000, 0x00000000, 0x7f800000},
+        {0xfff00000, 0x00000000, 0xff800000},
+        {0x7ff00000, 0x00000001, 0x7fc00000},
+        {0xfff00000, 0x00000001, 0xffc00000},
         /* Just below and exactly at the round-to-nearest overflow threshold. */
         {0x47efffff, 0xefffffff, 0x7f7fffff},
         {0x47efffff, 0xf0000000, 0x7f800000},
@@ -150,7 +154,10 @@ static void test_float64_to_float32_static(void **state)
 #endif
         cosc_float32 output = cosc_float64_to_float32(input);
         memcpy(&value, &output, 4);
-        assert_float_equal(value, f[i], 0.001);
+        if (isnan(f[i]))
+            assert_true(isnan(value));
+        else
+            assert_float_equal(value, f[i], 0.001);
     }
 }
 
@@ -217,7 +224,10 @@ static void test_float32_to_float64_static(void **state)
         }
 #endif
         memcpy(&value, &output, 8);
-        assert_float_equal((double)value, d[i], 0.00001);
+        if (isnan(d[i]))
+            assert_true(isnan(value));
+        else
+            assert_float_equal((double)value, d[i], 0.00001);
     }
 }
 

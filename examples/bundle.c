@@ -101,10 +101,10 @@ int main(int argc, char *argv[])
     {
 
         // Read message.
-        cosc_int32 packet_size;
+        cosc_int32 packet_size, value_count;
         cosc_int32 ret = cosc_read_message(
             buffer + size, sizeof(buffer) - size, &message,
-            &packet_size, 0, true
+            &packet_size, &value_count, true
         );
         if (ret < 0)
         {
@@ -116,7 +116,7 @@ int main(int argc, char *argv[])
 
         // Dump the message to a string.
         char tmps[1024];
-        cosc_message_dump(tmps, sizeof(tmps), &message);
+        cosc_message_dump(tmps, sizeof(tmps), &message, value_count);
         printf("%s\n", tmps);
         size += ret;
     }

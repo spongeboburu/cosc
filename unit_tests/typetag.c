@@ -23,6 +23,8 @@ static void test_typetag_validate(void **state)
     assert_int_equal(invalid, -1);
     assert_false(cosc_typetag_validate("", 1024, &invalid));
     assert_int_equal(invalid, -1);
+    assert_false(cosc_typetag_validate(NULL, 0, &invalid));
+    assert_int_equal(invalid, -1);
 #ifndef COSC_NOARRAY
     assert_true(cosc_typetag_validate(",ifsb[fff]", 1024, &invalid));
     assert_int_equal(invalid, -1);
@@ -49,6 +51,11 @@ static void test_typetag_array_members(void **state)
 {
     char types[4];
     cosc_int32 members;
+    assert_int_equal(cosc_typetag_payload(types, 4, NULL, 0, &members), 0);
+    assert_int_equal(members, 0);
+    assert_string_equal(types, "");
+    assert_int_equal(cosc_typetag_payload(NULL, 0, NULL, -1, NULL), 0);
+    assert_int_equal(cosc_typetag_payload(NULL, 4, ",if", 3, NULL), 2);
     // Payload extraction scans even invalid typetags.
     assert_int_equal(cosc_typetag_payload(types, 4, ",i[f]s", 6, &members), 3);
     assert_string_equal(types, "ifs");

@@ -160,7 +160,7 @@ static void test_message_error_count(void **state)
     assert_int_equal(count, 0);
     count = -1;
     assert_int_equal(cosc_read_message(buffer, 12, NULL, NULL, &count, false), COSC_EOVERRUN);
-    assert_int_equal(count, 0);
+    assert_int_equal(count, 1);
 
     // The requested prefix fits the signature but not both values.
     count = -1;
@@ -168,9 +168,58 @@ static void test_message_error_count(void **state)
     assert_int_equal(count, 0);
 }
 
+#ifndef COSC_NOARRAY
+static void test_array_read_limits(void **state)
+{
+    union cosc_value values[4];
+    struct cosc_message message = {0};
+    message.values.read = values;
+    cosc_int32 count, psize;
+    assert_int_equal(cosc_write_signature(buffer, sizeof(buffer), "/x", 2, ",[iii]", 6, 28), 16);
+    for (int i = 0; i < 4; i++)
+        assert_int_equal(cosc_write_int32(buffer + 16 + 4 * i, 4, i + 1), 4);
+    for (int capacity = 0; capacity <= 4; capacity++)
+    {
+        message.values_n = capacity;
+        cosc_int32 expected = capacity == 0 ? 0 : capacity == 4 ? 4 : 3;
+        cosc_int32 result = capacity == 4 ? COSC_EOVERRUN : 32;
+        memset(values, 0, sizeof(values));
+        assert_int_equal(cosc_read_message(buffer, sizeof(buffer), &message, &psize, &count, true), result);
+        assert_int_equal(count, expected);
+        for (int i = 0; i < 4; i++)
+            assert_int_equal(values[i].i, i < capacity ? i + 1 : 0);
+#ifndef COSC_NOREADER
+        struct cosc_serial reader;
+        struct cosc_level level;
+        cosc_reader_setup(&reader, buffer, sizeof(buffer), &level, 1, COSC_SERIAL_PSIZE);
+        assert_int_equal(cosc_reader_message(&reader, &message, &count, true), result);
+        assert_int_equal(count, expected);
+        assert_int_equal(cosc_serial_get_size(&reader), result < 0 ? 0 : result);
+#endif
+    }
+    assert_int_equal(cosc_read_values(buffer + 16, 16, ",[iii]", 6, NULL, 0, &count, false), COSC_EOVERRUN);
+    assert_int_equal(count, 4);
+    assert_int_equal(cosc_read_values(buffer + 16, 16, ",iTi[ni]", 8, values, 1, &count, true), COSC_ETYPE);
+    assert_int_equal(count, 2);
+    assert_int_equal(cosc_read_values(buffer + 16, 16, ",iTi[ii]", 8, values, 1, &count, true), 8);
+    assert_int_equal(count, 2);
+}
+#endif
+
 static void test_message_prefix_error_count(void **state)
 {
     cosc_int32 count = -1, psize = 0;
+    assert_int_equal(cosc_write_message(NULL, 0, &WRITE_MESSAGE, 120, &count), 124);
+    assert_int_equal(count, 11);
+    assert_int_equal(cosc_write_message(buffer, 124, &WRITE_MESSAGE, 120, &count), 124);
+    assert_int_equal(cosc_read_int32(buffer, 4, &psize), 4);
+    assert_int_equal(psize, 120);
+    assert_int_equal(cosc_write_message(NULL, 0, &WRITE_MESSAGE, 124, &count), COSC_EPSIZE);
+    assert_int_equal(count, 0);
+    assert_int_equal(cosc_write_message(buffer, 128, &WRITE_MESSAGE, 124, &count), COSC_EPSIZE);
+    assert_int_equal(count, 0);
+    assert_int_equal(cosc_write_message(buffer, 12, NULL, 16, &count), COSC_EPSIZE);
+    count = -1;
     assert_int_equal(cosc_read_message(buffer, 4, NULL, &psize, &count, false), COSC_EOVERRUN);
     assert_int_equal(count, 0);
     count = -1;
@@ -214,6 +263,20 @@ static void test_size_prefix_error_codes(void **state)
 #ifndef COSC_NOREADER
     struct cosc_level levels[2];
     struct cosc_serial reader;
+
+    const cosc_int32 sizes[] = {too_big, 24, 17, -1};
+    const cosc_int32 errors[] = {COSC_ESIZEMAX, COSC_EOVERRUN, COSC_EPSIZE, COSC_EPSIZE};
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+    {
+        assert_int_equal(cosc_write_int32(buffer, 4, sizes[i]), 4);
+        cosc_reader_setup(&reader, buffer, 20, levels, 2, COSC_SERIAL_PSIZE);
+        assert_int_equal(cosc_reader_start_message(&reader, NULL, NULL, NULL, NULL), errors[i]);
+        assert_int_equal(cosc_reader_message(&reader, NULL, &count, false), errors[i]);
+        assert_int_equal(count, 0);
+        assert_int_equal(cosc_reader_start_bundle(&reader, NULL), errors[i]);
+        assert_int_equal(cosc_reader_peek_bundle(&reader, NULL, NULL), errors[i]);
+        assert_int_equal(cosc_serial_get_size(&reader), 0);
+    }
 
     // Bundle prefixes through the serial reader.
     memset(buffer, 0, 32);
@@ -286,9 +349,52 @@ static void test_dumps_are_bounded(void **state)
     value.b.size = 2;
     assert_int_equal(cosc_value_dump(output, sizeof(output), 'b', &value), 10);
     assert_string_equal(output, "(2){00 00}");
-    assert_int_equal(cosc_message_dump(output, sizeof(output), &message), 21);
+    assert_int_equal(cosc_message_dump(output, sizeof(output), &message, 1), 21);
     assert_string_equal(output, "<\"ab\" \"cX\" (1)[NULL]>");
+
+    const union cosc_value source = {.i = 42};
+    struct cosc_message original = {"/x", 2, ",i", 2, {.write = &source}, 1};
+    union cosc_value dest;
+    struct cosc_message decoded = {NULL, 0, NULL, 0, {.read = &dest}, 1};
+    cosc_message_dump(output, sizeof(output), &decoded, 0);
+    assert_string_equal(output, "<\"\" \"\" (0)[]>");
+    union cosc_value empty = {.s = {NULL, 0}};
+    assert_int_equal(cosc_value_dump(output, sizeof(output), 's', &empty), 2);
+    assert_string_equal(output, "\"\"");
+    cosc_message_dump(output, sizeof(output), &original, 1);
+    assert_string_equal(output, "<\"/x\" \",i\" (1)[42]>");
+    assert_int_equal(cosc_write_message(buffer, sizeof(buffer), &original, 0, NULL), 12);
+    assert_int_equal(cosc_read_message(buffer, 12, &decoded, NULL, NULL, false), 12);
+    assert_int_equal(cosc_write_message(output, sizeof(output), &decoded, 0, NULL), 12);
+    assert_memory_equal(output, buffer, 12);
 }
+
+#ifndef COSC_NOARRAY
+static void test_dump_arrays(void **state)
+{
+    char output[128];
+    union cosc_value values[] = {{.i = 1}, {.i = 2}, {.i = 3}, {.i = 4}};
+    struct cosc_message message = {"/a", 2, ",[i]", 4, {.read = values}, 4};
+    const char *expected = "<\"/a\" \",[i]\" (3)[1, 2, 3]>";
+    cosc_int32 size = (cosc_int32)strlen(expected);
+    assert_int_equal(cosc_message_dump(output, sizeof(output), &message, 3), size);
+    assert_string_equal(output, expected);
+    assert_int_equal(cosc_message_dump(NULL, 0, &message, 3), size);
+    assert_int_equal(cosc_message_dump(output, 5, &message, 3), size);
+    assert_string_equal(output, "<\"/a");
+    cosc_message_dump(output, sizeof(output), &message, 0);
+    assert_string_equal(output, "<\"/a\" \",[i]\" (0)[]>");
+
+    message.typetag = ",i[Tic]";
+    message.typetag_n = 7;
+    values[2].c = 'X';
+    cosc_message_dump(output, sizeof(output), &message, 5);
+    assert_string_equal(output, "<\"/a\" \",i[Tic]\" (4)[1, 2, 'X', 4]>");
+    message.typetag = ",i[T]";
+    cosc_message_dump(output, sizeof(output), &message, 4);
+    assert_string_equal(output, "<\"/a\" \",i[T]\" (1)[1]>");
+}
+#endif
 #endif
 
 int main(void)
@@ -299,6 +405,9 @@ int main(void)
         cmocka_unit_test_setup(test_message_size_query, func_setup),
         cmocka_unit_test_setup(test_message_size_limit, func_setup),
         cmocka_unit_test_setup(test_message_error_count, func_setup),
+#ifndef COSC_NOARRAY
+        cmocka_unit_test_setup(test_array_read_limits, func_setup),
+#endif
         cmocka_unit_test_setup(test_message_prefix_error_count, func_setup),
         cmocka_unit_test_setup(test_message_psize_bounds_values, func_setup),
         cmocka_unit_test_setup(test_size_prefix_error_codes, func_setup),
@@ -307,6 +416,9 @@ int main(void)
         cmocka_unit_test_setup(test_dump_int64_limits, func_setup),
 #endif
         cmocka_unit_test_setup(test_dumps_are_bounded, func_setup),
+#ifndef COSC_NOARRAY
+        cmocka_unit_test_setup(test_dump_arrays, func_setup),
+#endif
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
