@@ -286,7 +286,7 @@ static void cosc_add64(struct cosc_64bits *augend, cosc_uint32 addend)
 #endif /* !COSC_NOPATTERN */
 
 static cosc_int32 cosc_type_is_valid(
-    char type,
+    cosc_int32 type,
     cosc_int32 is_pattern
 )
 {
@@ -315,9 +315,15 @@ static cosc_int32 cosc_type_is_valid(
         {
         case '*':
         case '?':
+        case '!':
+        case '-':
         case '[':
+        case ']':
         case '{':
+        case '}':
         case '#':
+        case 'B':
+        case ',':
             return 1;
         }
     }
@@ -461,7 +467,7 @@ cosc_int32 cosc_address_char_validate(
     case '}':
         return 0;
     }
-    return c > 32 ? c : 0;
+    return c > 32 && c <= 255 ? c : 0;
 }
 
 cosc_int32 cosc_address_validate(
@@ -485,7 +491,7 @@ cosc_int32 cosc_address_validate(
     }
     while (len < address_n && address[len] != 0)
     {
-        if (!cosc_address_char_validate(address[len]))
+        if (!cosc_address_char_validate((unsigned char)address[len]))
         {
             if (invalid)
                 *invalid = len;
@@ -558,8 +564,14 @@ cosc_int32 cosc_typetag_validate(
                 return 0;
             }
             len++;
+            if (len < typetag_n && typetag[len] != 0)
+            {
+                if (invalid)
+                    *invalid = len;
+                return 0;
+            }
             array = 0;
-            continue;
+            break;
         }
 #endif
         if (!cosc_type_is_valid(typetag[len], 0))
@@ -610,6 +622,8 @@ cosc_int32 cosc_typetag_payload(
 #ifndef COSC_NOARRAY
             if (typetag[len] == '[')
                 array_started = 1;
+            else if (typetag[len] == ']')
+                array_started = 0;
 #endif
             if (cosc_type_is_payload(typetag[len]))
             {
@@ -637,7 +651,45 @@ cosc_int32 cosc_pattern_char_validate(
     cosc_int32 c
 )
 {
-    return cosc_type_is_valid(c, 1) || c == ']' || c == '}';
+    return cosc_type_is_valid(c, 1);
+}
+
+// A successful scan gives the matcher a bounded length and paired delimiters.
+static cosc_int32 cosc_pattern_length(
+    const char *s,
+    cosc_int32 s_n,
+    cosc_int32 *invalid
+)
+{
+    cosc_int32 len = 0;
+    char closer = 0;
+    while (len < s_n && s[len] != 0)
+    {
+        if (len == COSC_PATTERN_MAX || (unsigned char)s[len] <= 32)
+            break;
+        if (s[len] == '[' || s[len] == '{')
+        {
+            if (closer)
+                break;
+            closer = s[len] == '[' ? ']' : '}';
+        }
+        else if (s[len] == ']' || s[len] == '}')
+        {
+            if (s[len] != closer)
+                break;
+            closer = 0;
+        }
+        else if (closer && s[len] == '/')
+            break;
+        len++;
+    }
+    if (closer || (len < s_n && s[len] != 0))
+    {
+        if (invalid) *invalid = len;
+        return -1;
+    }
+    if (invalid) *invalid = -1;
+    return len;
 }
 
 cosc_int32 cosc_pattern_validate(
@@ -646,187 +698,120 @@ cosc_int32 cosc_pattern_validate(
     cosc_int32 *invalid
 )
 {
-    cosc_int32 len = 0;
-    if (s_n <= 0 || *s == 0)
-    {
-        if (invalid)
-            *invalid = -1;
-        return 1;
-    }
-    char open = 0;
-    while (len < s_n && s[len] != 0)
-    {
-        if (s[len] <= 32)
-        {
-            if (invalid)
-                *invalid = len;
-            return 0;
-        }
-        if (s[len] == '[' || s[len] == '{')
-        {
-            if (open)
-            {
-                if (invalid)
-                    *invalid = len;
-                return 0;
-            }
-            open = s[len];
-        }
-        else if (s[len] == ']' || s[len] == '}')
-        {
-            if (s[len] != open)
-            {
-                if (invalid)
-                    *invalid = len;
-                return 0;
-            }
-            open = 0;
-        }
-        len++;
-    }
-    if (len >= COSC_SIZE_MAX)
-    {
-        if (invalid)
-            *invalid = COSC_SIZE_MAX;
-        return 0;
-    }
-    if (open)
-    {
-        if (invalid)
-            *invalid = len;
-        return 0;
-    }
-    if (invalid)
-        *invalid = -1;
-    return 1;
+    return cosc_pattern_length(s, s_n, invalid) >= 0;
 }
 
-static cosc_int32 cosc_pattern_match_at(
-    const char *s,
-    cosc_int32 s_n,
-    cosc_int32 s_offset,
-    const char *pattern,
-    cosc_int32 pattern_n,
-    cosc_int32 p_offset,
+static cosc_int32 cosc_pattern_set_matches(
+    const unsigned char *set,
+    cosc_int32 length,
+    unsigned char c
+)
+{
+    cosc_int32 negate = set[0] == '!';
+    cosc_int32 i = negate;
+    while (i < length)
+    {
+        unsigned char first = set[i++];
+        unsigned char last = first;
+        if (i + 1 < length && set[i] == '-')
+        {
+            last = set[i + 1];
+            i += 2;
+        }
+        if (first <= c && c <= last)
+            return !negate;
+    }
+    return negate;
+}
+
+static cosc_int32 cosc_pattern_byte_matches(
+    unsigned char token,
+    unsigned char c,
     cosc_int32 is_typetag
 )
 {
-    cosc_int32 end, start;
-
-#ifndef COSC_NOARRAY
-    if (is_typetag)
+    if (token == '?')
+        return c != '/';
+    if (token == '#')
     {
-        while (s_offset < s_n && (s[s_offset] == '[' || s[s_offset] == ']'))
-            s_offset++;
+        if (!is_typetag)
+            return c >= '0' && c <= '9';
+        return c == 'i' || c == 'r' || c == 'f'
+            || c == 'h' || c == 't' || c == 'd';
     }
-#endif
+    if (is_typetag && token == 'B')
+        return c == 'T' || c == 'F';
+    return token == c;
+}
 
-    if (p_offset >= pattern_n || pattern[p_offset] == 0)
-        return s_offset >= s_n || s[s_offset] == 0;
+static void cosc_pattern_activate(cosc_uint32 *states, cosc_int32 pos)
+{
+    states[pos / 32] |= (cosc_uint32)1 << (pos % 32);
+}
 
-    if (pattern[p_offset] == '*')
+static cosc_int32 cosc_pattern_active(const cosc_uint32 *states, cosc_int32 pos)
+{
+    return (states[pos / 32] >> (pos % 32)) & 1;
+}
+
+// A bit at position p means that the next token to match starts at p.
+// Empty transitions only move forward, so a single pass also handles
+// chains of stars, empty sets and empty alternatives.
+static void cosc_pattern_step(
+    const unsigned char *pattern,
+    cosc_int32 length,
+    cosc_uint32 *current,
+    cosc_uint32 *next,
+    unsigned char c,
+    cosc_int32 is_typetag
+)
+{
+    for (cosc_int32 p = 0; p < length; p++)
     {
-        if (cosc_pattern_match_at(s, s_n, s_offset, pattern, pattern_n,
-                p_offset + 1, is_typetag))
-            return 1;
-        if (s_offset < s_n && s[s_offset] != 0)
-            return cosc_pattern_match_at(s, s_n, s_offset + 1, pattern,
-                pattern_n, p_offset, is_typetag);
-        return 0;
-    }
-
-    if (pattern[p_offset] == '[')
-    {
-        start = p_offset + 1;
-        end = start;
-        while (end < pattern_n && pattern[end] != 0 && pattern[end] != ']')
-            end++;
-        if (end >= pattern_n || pattern[end] != ']')
-            return 0;
-        if (start == end)
-            return cosc_pattern_match_at(s, s_n, s_offset, pattern,
-                pattern_n, end + 1, is_typetag);
-        if (s_offset >= s_n || s[s_offset] == 0)
-            return 0;
-        for (cosc_int32 i = start; i < end; i++)
+        cosc_int32 active = cosc_pattern_active(current, p);
+        if (pattern[p] == '{')
         {
-            if (s[s_offset] == pattern[i])
-                return cosc_pattern_match_at(s, s_n, s_offset + 1,
-                    pattern, pattern_n, end + 1, is_typetag);
-        }
-        return 0;
-    }
-
-    if (pattern[p_offset] == '{')
-    {
-        start = p_offset + 1;
-        end = start;
-        while (end < pattern_n && pattern[end] != 0 && pattern[end] != '}')
-            end++;
-        if (end >= pattern_n || pattern[end] != '}')
-            return 0;
-        while (start <= end)
-        {
-            cosc_int32 candidate_end = start;
-            while (candidate_end < end && pattern[candidate_end] != ',')
-                candidate_end++;
-            if (candidate_end - start <= s_n - s_offset)
+            // Start every literal alternative together. Reaching any
+            // separator completes that alternative, including empty ones.
+            cosc_int32 complete = 0;
+            if (active)
+                cosc_pattern_activate(current, p + 1);
+            for (p++; ; p++)
             {
-                cosc_int32 equal = 1;
-                for (cosc_int32 i = 0; i < candidate_end - start; i++)
+                if (pattern[p] == ',' || pattern[p] == '}')
                 {
-                    if (s_offset + i >= s_n || s[s_offset + i] == 0
-                        || s[s_offset + i] != pattern[start + i])
-                    {
-                        equal = 0;
+                    complete |= cosc_pattern_active(current, p);
+                    if (pattern[p] == '}')
                         break;
-                    }
+                    if (active)
+                        cosc_pattern_activate(current, p + 1);
                 }
-                if (equal && cosc_pattern_match_at(s, s_n,
-                        s_offset + candidate_end - start, pattern,
-                        pattern_n, end + 1, is_typetag))
-                    return 1;
+                else if (pattern[p] == c && cosc_pattern_active(current, p))
+                    cosc_pattern_activate(next, p + 1);
             }
-            if (candidate_end == end)
-                break;
-            start = candidate_end + 1;
+            if (complete)
+                cosc_pattern_activate(current, p + 1);
         }
-        return 0;
-    }
-
-    if (s_offset >= s_n || s[s_offset] == 0)
-        return 0;
-    if (pattern[p_offset] == '?')
-        return cosc_pattern_match_at(s, s_n, s_offset + 1, pattern,
-            pattern_n, p_offset + 1, is_typetag);
-    if (pattern[p_offset] == '#')
-    {
-        if (is_typetag)
+        else if (pattern[p] == '[')
         {
-            switch (s[s_offset])
-            {
-            case 'i': case 'r': case 'f': case 'h': case 't': case 'd':
-                break;
-            default:
-                return 0;
-            }
+            cosc_int32 start = ++p;
+            while (pattern[p] != ']')
+                p++;
+            if (active && p == start)
+                cosc_pattern_activate(current, p + 1);
+            else if (active && c != '/'
+                     && cosc_pattern_set_matches(pattern + start, p - start, c))
+                cosc_pattern_activate(next, p + 1);
         }
-        else if (s[s_offset] < '0' || s[s_offset] > '9')
-            return 0;
-        return cosc_pattern_match_at(s, s_n, s_offset + 1, pattern,
-            pattern_n, p_offset + 1, is_typetag);
+        else if (active && pattern[p] == '*')
+        {
+            cosc_pattern_activate(current, p + 1);
+            if (c != '/')
+                cosc_pattern_activate(next, p);
+        }
+        else if (active && cosc_pattern_byte_matches(pattern[p], c, is_typetag))
+            cosc_pattern_activate(next, p + 1);
     }
-    if (pattern[p_offset] == 'B')
-    {
-        if (!is_typetag || (s[s_offset] != 'T' && s[s_offset] != 'F'))
-            return 0;
-        return cosc_pattern_match_at(s, s_n, s_offset + 1, pattern,
-            pattern_n, p_offset + 1, is_typetag);
-    }
-    if (s[s_offset] != pattern[p_offset])
-        return 0;
-    return cosc_pattern_match_at(s, s_n, s_offset + 1, pattern,
-        pattern_n, p_offset + 1, is_typetag);
 }
 
 cosc_int32 cosc_pattern_match(
@@ -836,18 +821,49 @@ cosc_int32 cosc_pattern_match(
     cosc_int32 pattern_n
 )
 {
-    cosc_int32 is_typetag = s_n > 0 && s && *s == ',';
-    cosc_int32 s_offset = is_typetag ? 1 : 0;
-    cosc_int32 p_offset = is_typetag && pattern_n > 0 && pattern
-        && *pattern == ',' ? 1 : 0;
-
-    if ((s_n <= 0 || !s || *s == 0)
-        && (pattern_n <= 0 || !pattern || *pattern == 0))
-        return 1;
     if (!s || !pattern)
+        return (s_n <= 0 || !s || !*s) && (pattern_n <= 0 || !pattern || !*pattern);
+
+    cosc_int32 length = cosc_pattern_length(pattern, pattern_n, 0);
+    if (length < 0)
         return 0;
-    return cosc_pattern_match_at(s, s_n, s_offset, pattern, pattern_n,
-        p_offset, is_typetag);
+    cosc_int32 is_typetag = s_n > 0 && *s == ',';
+    cosc_int32 offset = is_typetag;
+    if (is_typetag && length && *pattern == ',')
+    {
+        pattern++;
+        length--;
+    }
+
+    // Include the accepting state at index length.
+    cosc_uint32 states[2][COSC_PATTERN_MAX / 32 + 1];
+    cosc_uint32 *current = states[0], *next = states[1];
+    cosc_int32 bytes = (length / 32 + 1) * sizeof(cosc_uint32);
+    cosc_memset(current, 0, bytes);
+    cosc_pattern_activate(current, 0);
+    for (;;)
+    {
+#ifndef COSC_NOARRAY
+        if (is_typetag)
+            while (offset < s_n && (s[offset] == '[' || s[offset] == ']'))
+                offset++;
+#endif
+        unsigned char c = offset < s_n ? (unsigned char)s[offset] : 0;
+        cosc_memset(next, 0, bytes);
+        cosc_pattern_step((const unsigned char *)pattern, length, current, next, c, is_typetag);
+        if (!c)
+            return cosc_pattern_active(current, length);
+
+        cosc_int32 word = 0;
+        while (word <= length / 32 && !next[word])
+            word++;
+        if (word > length / 32)
+            return 0;
+        cosc_uint32 *tmp = current;
+        current = next;
+        next = tmp;
+        offset++;
+    }
 }
 
 cosc_int32 cosc_signature_match(
@@ -860,27 +876,18 @@ cosc_int32 cosc_signature_match(
     cosc_int32 prefix
 )
 {
-    cosc_int32 sz, len;
-    if (prefix)
-    {
-        if (size < 12)
-            return 0;
-        prefix = cosc_load_int32(buffer);
-        if (prefix < 8 || prefix > size - 4
-            || prefix > COSC_SIZE_MAX - 8 || COSC_PAD(prefix))
-            return 0;
-        buffer = (const char *)buffer + 4;
-        size = prefix;
-    }
-    else if (size < 8)
-        return 0;
-    sz = cosc_read_string(buffer, size, 0, 0, &len);
+    const char *address, *typetag;
+    cosc_int32 address_n, typetag_n, psize;
+    cosc_int32 sz = cosc_read_signature(
+        buffer, size,
+        &address, &address_n,
+        &typetag, &typetag_n,
+        prefix ? &psize : 0
+    );
     if (sz < 0)
-        return sz;
-    if (cosc_pattern_match((const char *)buffer, sz, apattern, apattern_n)
-        && cosc_pattern_match((const char *)buffer + sz, size - sz, tpattern, tpattern_n))
-        return 1;
-    return 0;
+        return 0;
+    return cosc_pattern_match(address, address_n, apattern, apattern_n)
+        && cosc_pattern_match(typetag, typetag_n, tpattern, tpattern_n);
 }
 
 #endif /* COSC_NOPATTERN */
@@ -893,24 +900,23 @@ cosc_uint32 cosc_timetag_to_time(
 )
 {
 #ifdef COSC_NOINT64
-    if (nanos)
-    {
-        struct cosc_64bits tmp = cosc_mul64(COSC_64BITS_LO(&timetag), 1000000000);
-        cosc_add64(&tmp, 500000000);
-        *nanos = COSC_64BITS_HI(&tmp); // Same as >> 32.
-    }
-    return COSC_64BITS_HI(&timetag);
+    cosc_uint32 seconds = COSC_64BITS_HI(&timetag);
+    struct cosc_64bits tmp = cosc_mul64(COSC_64BITS_LO(&timetag), 1000000000);
+    cosc_add64(&tmp, 0x80000000);
+    cosc_uint32 rounded = COSC_64BITS_HI(&tmp);
 #else
-    if (nanos)
-    {
-        cosc_uint64 tmp = timetag & 0xffffffff;
-        tmp *= 1000000000;
-        tmp += 500000000;
-        tmp >>= 32;
-        *nanos = tmp;
-    }
-    return (timetag & 0xffffffff00000000ULL) >> 32;
+    cosc_uint32 seconds = (cosc_uint32)(timetag >> 32);
+    cosc_uint64 tmp = (timetag & 0xffffffff) * 1000000000;
+    cosc_uint32 rounded = (cosc_uint32)((tmp + 0x80000000) >> 32);
 #endif
+    if (rounded == 1000000000)
+    {
+        seconds++;
+        rounded = 0;
+    }
+    if (nanos)
+        *nanos = rounded;
+    return seconds;
 }
 
 cosc_uint64 cosc_time_to_timetag(
@@ -981,7 +987,12 @@ cosc_float32 cosc_float64_to_float32(
         exponent -= 1023;
         exponent += 127;
         significand_hi |= 0x100000;
-        if (exponent > 0)
+        if (exponent >= 0xff)
+        {
+            exponent = 0xff;
+            fraction = 0;
+        }
+        else if (exponent > 0)
         {
             fraction = significand_hi << 3;
             fraction |= significand_lo >> 29;
@@ -990,13 +1001,9 @@ cosc_float32 cosc_float64_to_float32(
                 fraction++;
             if (fraction >= 0x1000000)
             {
+                /* A carry from exponent 0xfe rounds to infinity. */
                 exponent++;
                 fraction = 0;
-                if (exponent >= 0xff)
-                {
-                    exponent = 0xff;
-                    fraction = 0;
-                }
             }
             else
                 fraction &= 0x7fffff;
@@ -1478,16 +1485,7 @@ cosc_int32 cosc_write_char(
     cosc_int32 value
 )
 {
-    if (buffer)
-    {
-        if (size < 4)
-            return COSC_EOVERRUN;
-        ((unsigned char *)buffer)[0] = value;
-        ((unsigned char *)buffer)[1] = 0;
-        ((unsigned char *)buffer)[2] = 0;
-        ((unsigned char *)buffer)[3] = 0;
-    }
-    return 4;
+    return cosc_write_uint32(buffer, size, (cosc_uint32)value & 0xff);
 }
 
 cosc_int32 cosc_read_char(
@@ -1496,11 +1494,11 @@ cosc_int32 cosc_read_char(
     cosc_int32 *value
 )
 {
-    if (size < 4)
-        return COSC_EOVERRUN;
-    if (value)
-        *value = *(const char *)buffer;
-    return 4;
+    cosc_uint32 tmp;
+    cosc_int32 sz = cosc_read_uint32(buffer, size, value ? &tmp : 0);
+    if (sz >= 0 && value)
+        *value = tmp & 0xff;
+    return sz;
 }
 
 cosc_int32 cosc_write_midi(
@@ -1658,7 +1656,11 @@ cosc_int32 cosc_read_signature(
 {
     cosc_int32 req = 0, sz, available = size;
     if (size < 8)
+    {
+        if (psize)
+            *psize = 0;
         return COSC_EOVERRUN;
+    }
     if (psize)
     {
         *psize = cosc_load_int32(buffer);
@@ -1827,7 +1829,7 @@ cosc_int32 cosc_write_values(
         }
         if (types[tlen] == ']')
         {
-            if (!array_start)
+            if (!array_start || (tlen + 1 < types_n && types[tlen + 1] != 0))
             {
                 if (value_count) *value_count = vlen;
                 return COSC_ETYPE;
@@ -1850,7 +1852,7 @@ cosc_int32 cosc_write_values(
         if (sz > COSC_SIZE_MAX - req)
         {
             if (value_count) *value_count = vlen;
-            return COSC_EOVERRUN;
+            return COSC_ESIZEMAX;
         }
         req += sz;
         if (buffer)
@@ -1914,7 +1916,7 @@ cosc_int32 cosc_read_values(
         }
         if (types[tlen] == ']')
         {
-            if (!array_start)
+            if (!array_start || (tlen + 1 < types_n && types[tlen + 1] != 0))
             {
                 if (value_count) *value_count = vlen;
                 return COSC_ETYPE;
@@ -1937,7 +1939,7 @@ cosc_int32 cosc_read_values(
         if (sz > COSC_SIZE_MAX - req)
         {
             if (value_count) *value_count = vlen;
-            return COSC_EOVERRUN;
+            return COSC_ESIZEMAX;
         }
         req += sz;
         if (buffer)
@@ -1986,7 +1988,7 @@ cosc_int32 cosc_write_message(
     if (sz > COSC_SIZE_MAX - req)
     {
         if (value_count) *value_count = 0;
-        return COSC_SIZE_MAX;
+        return COSC_ESIZEMAX;
     }
     req += sz;
     sz = cosc_write_values(
@@ -1996,14 +1998,23 @@ cosc_int32 cosc_write_message(
         value_count
     );
     if (sz < 0)
+    {
+        if (value_count) *value_count = 0;
         return sz;
+    }
     if (sz > COSC_SIZE_MAX - req)
-        return COSC_SIZE_MAX;
+    {
+        if (value_count) *value_count = 0;
+        return COSC_ESIZEMAX;
+    }
     req += sz;
     if (psize > 0)
     {
         if (psize < req - 4 || COSC_PAD(psize) || psize > COSC_SIZE_MAX - 4)
+        {
+            if (value_count) *value_count = 0;
             return COSC_EPSIZE;
+        }
         if (buffer)
             cosc_write_int32(buffer, 4, psize);
     }
@@ -2038,11 +2049,6 @@ cosc_int32 cosc_read_message(
         &message->typetag, &message->typetag_n,
         psize
     );
-    if (psize)
-    {
-        if (*psize < 8 || COSC_PAD(*psize) || *psize > COSC_SIZE_MAX - 4)
-            return COSC_EPSIZE;
-    }
     if (sz < 0)
     {
         if (value_count) *value_count = 0;
@@ -2051,7 +2057,7 @@ cosc_int32 cosc_read_message(
     if (sz > COSC_SIZE_MAX - req)
     {
         if (value_count) *value_count = 0;
-        return COSC_SIZE_MAX;
+        return COSC_ESIZEMAX;
     }
     req += sz;
     buffer = (const char *)buffer + sz;
@@ -2071,7 +2077,7 @@ cosc_int32 cosc_read_message(
     if (sz > COSC_SIZE_MAX - req)
     {
         if (value_count) *value_count = 0;
-        return COSC_SIZE_MAX;
+        return COSC_ESIZEMAX;
     }
     req += sz;
     return req;
@@ -2081,10 +2087,8 @@ cosc_int32 cosc_read_message(
 
 #ifdef __cplusplus
 #include <cstdio>
-#include <cinttypes>
 #else
 #include <stdio.h>
-#include <inttypes.h>
 #endif
 
 cosc_int32 cosc_value_dump(
@@ -2119,8 +2123,8 @@ cosc_int32 cosc_value_dump(
     case 'h': return snprintf(s, n, "0x%08x %08x", COSC_64BITS_HI(&value->h), COSC_64BITS_LO(&value->h));
     case 't': return snprintf(s, n, "0x%08x %08x", COSC_64BITS_HI(&value->t), COSC_64BITS_LO(&value->t));
 #else
-    case 'h': return snprintf(s, n, "%" PRId64, value->h);
-    case 't': return snprintf(s, n, "%" PRIu64, value->t);
+    case 'h': return snprintf(s, n, "%lld", (long long)value->h);
+    case 't': return snprintf(s, n, "%llu", (unsigned long long)value->t);
 #endif
 #ifdef COSC_NOFLOAT64
     case 'd': return snprintf(s, n, "0x%08x %08x", COSC_64BITS_HI(&value->d), COSC_64BITS_LO(&value->d));
@@ -2128,9 +2132,9 @@ cosc_int32 cosc_value_dump(
     case 'd': return snprintf(s, n, "%f", value->d);
 #endif
     case 'c':
-        if (value->c >= 32)
+        if (value->c >= 32 && value->c < 127)
             return snprintf(s, n, "'%c'", value->c);
-        return snprintf(s, n, "'\\%02x'", (unsigned char)value->c);
+        return snprintf(s, n, "'0x%02x'", (unsigned char)value->c);
     case 'r': return snprintf(s, n, "%u", value->r);
     case 'm': return snprintf(s, n, "{0x%02x 0x%02x 0x%02x 0x%02x}", value->m[0], value->m[1], value->m[2], value->m[3]);
     case 'T': return snprintf(s, n, "true");
@@ -2296,10 +2300,8 @@ static cosc_int32 cosc_serial_can_start_level(
         return serial->levels[serial->level].type == COSC_LEVEL_TYPE_BLOB
             ? 0 : COSC_ELEVELTYPE;
     }
-    if (level_type == COSC_LEVEL_TYPE_BUNDLE)
-        return serial->levels[serial->level].type == COSC_LEVEL_TYPE_BLOB
-            ? 0 : COSC_ELEVELTYPE;
-    if (level_type == COSC_LEVEL_TYPE_MESSAGE)
+    if (level_type == COSC_LEVEL_TYPE_BUNDLE
+        || level_type == COSC_LEVEL_TYPE_MESSAGE)
         return serial->levels[serial->level].type == COSC_LEVEL_TYPE_BUNDLE
             || serial->levels[serial->level].type == COSC_LEVEL_TYPE_BLOB
             ? 0 : COSC_ELEVELTYPE;
@@ -2336,18 +2338,9 @@ static cosc_int32 cosc_serial_start_level(
         || level_type == COSC_LEVEL_TYPE_BLOB)
         req_size += 4;
 
-    struct cosc_level *level = serial->levels + serial->level + 1;
-    if (serial->level >= 0)
-    {
-        level->start = serial->levels[serial->level].start;
-        level->start += serial->levels[serial->level].size;
-        level->size_max = serial->levels[serial->level].size_max - level->start;
-    }
-    else
-    {
-        level->start = serial->size;
-        level->size_max = serial->buffer_size - serial->size;
-    }
+    struct cosc_level *level = &serial->levels[serial->level + 1];
+    level->start = cosc_serial_get_offset(serial);
+    level->size_max = cosc_serial_get_available(serial);
     if (req_size > level->size_max)
         return COSC_EOVERRUN;
     level->type = level_type;
@@ -2636,7 +2629,7 @@ cosc_int32 cosc_writer_end_blob(
         return COSC_ELEVELTYPE;
     cosc_int32 available = cosc_serial_get_available(serial);
     cosc_int32 pad = COSC_PAD(serial->levels[serial->level].size);
-    if (serial->levels[serial->level].size > available - pad)
+    if (pad > available)
         return COSC_EOVERRUN;
     if (serial->level > 0 || (serial->flags & COSC_SERIAL_PSIZE))
         cosc_store_int32(serial->wbuffer + serial->levels[serial->level].start, serial->levels[serial->level].size - 4);
@@ -2776,7 +2769,7 @@ cosc_int32 cosc_writer_char(
     cosc_int32 offset = cosc_serial_start_scalar(serial, 'c', 4);
     if (offset < 0)
         return offset;
-    return cosc_serial_end_scalar(serial, cosc_write_int32(serial->wbuffer + offset, 4, value));
+    return cosc_serial_end_scalar(serial, cosc_write_char(serial->wbuffer + offset, 4, value));
 }
 
 cosc_int32 cosc_writer_midi(
@@ -2955,6 +2948,7 @@ cosc_int32 cosc_reader_peek_bundle(
     if (!COSC_SERIAL_ISREADER(serial))
         return COSC_EINVAL;
     if (serial->level >= 0
+        && serial->levels[serial->level].type != COSC_LEVEL_TYPE_BUNDLE
         && serial->levels[serial->level].type != COSC_LEVEL_TYPE_BLOB)
         return COSC_ELEVELTYPE;
     cosc_int32 use_psize = COSC_SERIAL_DOPSIZE(serial);
@@ -3055,8 +3049,15 @@ cosc_int32 cosc_reader_start_message(
     cosc_int32 typetag_size = cosc_read_string(serial->rbuffer + offset + req, message_available - req, 0, 0, typetag_n);
     if (typetag_size < 0)
         return typetag_size;
+    const char *types = (const char *)serial->rbuffer + offset + req;
+#ifndef COSC_NOARRAY
+    // The string reader has already verified the terminating null.
+    for (cosc_int32 i = 0; types[i]; i++)
+        if (types[i] == ']' && types[i + 1])
+            return COSC_ETYPE;
+#endif
     if (typetag)
-        *typetag = (const char *)serial->rbuffer + offset + req;
+        *typetag = types;
     req += typetag_size;
     cosc_int32 level = cosc_serial_start_level(serial, COSC_LEVEL_TYPE_MESSAGE);
     if (level < 0)
@@ -3084,26 +3085,23 @@ cosc_int32 cosc_reader_end_message(
         return COSC_ELEVELTYPE;
     cosc_int32 add = 0;
     cosc_int32 t;
-    while (serial->levels[serial->level].size < serial->levels[serial->level].size_max
-           && (t = cosc_serial_get_msgtype(serial)) != 0)
+    while ((t = cosc_serial_get_msgtype(serial)) != 0)
     {
-        cosc_int32 before = serial->levels[serial->level].size;
-        if (!exit_early)
-        {
-            if (t == ']')
-            {
-                cosc_int32 ret = cosc_reader_repeat(serial);
-                if (ret < 0)
-                    return ret;
-            }
-        }
-        else if (t == '[' || t == ']')
+        // Only at an array boundary can we omit the next group of values.
+        if ((t == '[' || t == ']') && (exit_early || !cosc_serial_get_available(serial)))
             break;
+        cosc_int32 before = serial->levels[serial->level].size;
+        if (t == ']')
+        {
+            cosc_int32 ret = cosc_reader_repeat(serial);
+            if (ret < 0)
+                return ret;
+        }
         cosc_int32 sz = cosc_reader_skip(serial);
         if (sz < 0)
             return sz;
         add += sz;
-        if (!exit_early && t == ']' && serial->levels[serial->level].size == before)
+        if (t == ']' && serial->levels[serial->level].size == before)
         {
             cosc_int32 zero_only = 1;
             while ((t = cosc_serial_get_msgtype(serial)) > 0 && t != ']')
@@ -3150,7 +3148,7 @@ cosc_int32 cosc_reader_start_blob(
     if (value_size)
         *value_size = psize;
     serial->levels[level].size += sz;
-    serial->levels[level].size_max = psize + pad + 4;
+    serial->levels[level].size_max = psize + 4;
     return sz;
 }
 

@@ -38,7 +38,7 @@ static void test_timetag_to_time(void **state)
     assert_int_equal(seconds, 0x12345678);
     assert_int_equal(nanos, 500000000);
 
-    COSC_64BITS_SET(&timetag, 0xffffffff, 0xffffffff);
+    COSC_64BITS_SET(&timetag, 0xffffffff, 0xfffffffc);
     seconds = cosc_timetag_to_time(timetag, &nanos);
     assert_int_equal(seconds, 0xffffffff);
     assert_int_equal(nanos, 999999999);
@@ -78,7 +78,7 @@ static void test_timetag_to_time(void **state)
     assert_int_equal(seconds, 0x12345678);
     assert_int_equal(nanos, 500000000);
 
-    timetag = 0xffffffffffffffffULL;
+    timetag = 0xfffffffffffffffcULL;
     seconds = cosc_timetag_to_time(timetag, &nanos);
     assert_int_equal(seconds, 0xffffffff);
     assert_int_equal(nanos, 999999999);
@@ -96,6 +96,37 @@ static void test_timetag_to_time(void **state)
         assert_int_equal(nanos, tmp);
     }
 #endif
+}
+
+static void test_timetag_rounding(void **state)
+{
+    static const struct {
+        cosc_uint32 seconds, fraction;
+        cosc_uint32 expected_seconds, expected_nanos;
+    } cases[] = {
+        {10, 2, 10, 0},
+        {10, 3, 10, 1},
+        /* 2^-10 seconds is exactly 976562.5 nanoseconds. */
+        {10, 0x003fffff, 10, 976562},
+        {10, 0x00400000, 10, 976563},
+        {10, 0x00400001, 10, 976563},
+        {10, 0xfffffffd, 10, 999999999},
+        {10, 0xfffffffe, 11, 0},
+        {10, 0xffffffff, 11, 0},
+        {0xffffffff, 0xffffffff, 0, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+#ifdef COSC_NOINT64
+        cosc_uint64 tag = COSC_64BITS_INIT(cases[i].seconds, cases[i].fraction);
+#else
+        cosc_uint64 tag = ((cosc_uint64)cases[i].seconds << 32) | cases[i].fraction;
+#endif
+        cosc_uint32 nanos;
+        assert_int_equal(cosc_timetag_to_time(tag, &nanos), cases[i].expected_seconds);
+        assert_int_equal(nanos, cases[i].expected_nanos);
+        assert_int_equal(cosc_timetag_to_time(tag, NULL), cases[i].expected_seconds);
+    }
 }
 
 static void test_time_to_timetag(void **state)
@@ -130,6 +161,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_timetag_to_time),
+        cmocka_unit_test(test_timetag_rounding),
         cmocka_unit_test(test_time_to_timetag),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

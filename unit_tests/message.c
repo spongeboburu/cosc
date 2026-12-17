@@ -125,6 +125,60 @@ static void test_message_size_query(void **state)
     assert_int_equal(value_count, 11);
 }
 
+static void test_message_size_limit(void **state)
+{
+    cosc_int32 count = -1;
+    union cosc_value value = {.b = {NULL, COSC_SIZE_MAX - 12}};
+    struct cosc_message message = {"/x", 2, ",b", 2, {.write = &value}, 1};
+
+    // The signature and blob length take 12 bytes, plus 4 with a prefix.
+    assert_int_equal(cosc_write_message(NULL, 0, &message, 0, &count), COSC_SIZE_MAX);
+    assert_int_equal(count, 1);
+    assert_int_equal(cosc_write_message(NULL, 0, &message, -1, &count), COSC_ESIZEMAX);
+    assert_int_equal(count, 0);
+    value.b.size = COSC_SIZE_MAX - 16;
+    assert_int_equal(cosc_write_message(NULL, 0, &message, -1, NULL), COSC_SIZE_MAX);
+    value.b.size = COSC_SIZE_MAX - 8;
+    assert_int_equal(cosc_write_message(NULL, 0, &message, 0, NULL), COSC_ESIZEMAX);
+    value.b.size = COSC_SIZE_MAX - 4;
+    assert_int_equal(cosc_write_message(NULL, 0, &message, 0, NULL), COSC_ESIZEMAX);
+
+    value.b.size = 4;
+    assert_int_equal(cosc_write_message(buffer, 12, &message, 0, NULL), COSC_EOVERRUN);
+    assert_int_equal(cosc_write_message(buffer, 16, &message, 0, NULL), 16);
+    assert_int_equal(cosc_read_message(buffer, 12, NULL, NULL, NULL, false), COSC_EOVERRUN);
+    assert_int_equal(cosc_write_int32(buffer + 8, 4, COSC_SIZE_MAX), 4);
+    assert_int_equal(cosc_read_message(buffer, 12, NULL, NULL, NULL, false), COSC_ESIZEMAX);
+}
+
+static void test_message_error_count(void **state)
+{
+    struct cosc_message message = {"/x", 2, ",ii", 3, {.write = NULL}, 0};
+    cosc_int32 count = -1;
+    // Only the first integer fits.
+    assert_int_equal(cosc_write_message(buffer, 12, &message, 0, &count), COSC_EOVERRUN);
+    assert_int_equal(count, 0);
+    count = -1;
+    assert_int_equal(cosc_read_message(buffer, 12, NULL, NULL, &count, false), COSC_EOVERRUN);
+    assert_int_equal(count, 0);
+
+    // The requested prefix fits the signature but not both values.
+    count = -1;
+    assert_int_equal(cosc_write_message(buffer, 20, &message, 12, &count), COSC_EPSIZE);
+    assert_int_equal(count, 0);
+}
+
+static void test_message_prefix_error_count(void **state)
+{
+    cosc_int32 count = -1, psize = 0;
+    assert_int_equal(cosc_read_message(buffer, 4, NULL, &psize, &count, false), COSC_EOVERRUN);
+    assert_int_equal(count, 0);
+    count = -1;
+    assert_int_equal(cosc_write_int32(buffer, 4, 5), 4);
+    assert_int_equal(cosc_read_message(buffer, 12, NULL, &psize, &count, false), COSC_EPSIZE);
+    assert_int_equal(count, 0);
+}
+
 static void test_message_psize_bounds_values(void **state)
 {
     cosc_int32 value_count = 0;
@@ -143,6 +197,20 @@ static void test_message_psize_bounds_values(void **state)
 }
 
 #if !defined(COSC_NOSTDLIB) && !defined(COSC_NODUMP)
+#ifndef COSC_NOINT64
+static void test_dump_int64_limits(void **state)
+{
+    char output[21];
+    union cosc_value value;
+    value.h = -9223372036854775807LL - 1;
+    assert_int_equal(cosc_value_dump(output, sizeof(output), 'h', &value), 20);
+    assert_string_equal(output, "-9223372036854775808");
+    value.t = 18446744073709551615ULL;
+    assert_int_equal(cosc_value_dump(output, sizeof(output), 't', &value), 20);
+    assert_string_equal(output, "18446744073709551615");
+}
+#endif
+
 static void test_dumps_are_bounded(void **state)
 {
     char output[128];
@@ -169,8 +237,14 @@ int main(void)
         cmocka_unit_test_setup(test_message_nopsize, func_setup),
         cmocka_unit_test_setup(test_message_psize, func_setup),
         cmocka_unit_test_setup(test_message_size_query, func_setup),
+        cmocka_unit_test_setup(test_message_size_limit, func_setup),
+        cmocka_unit_test_setup(test_message_error_count, func_setup),
+        cmocka_unit_test_setup(test_message_prefix_error_count, func_setup),
         cmocka_unit_test_setup(test_message_psize_bounds_values, func_setup),
 #if !defined(COSC_NOSTDLIB) && !defined(COSC_NODUMP)
+#ifndef COSC_NOINT64
+        cmocka_unit_test_setup(test_dump_int64_limits, func_setup),
+#endif
         cmocka_unit_test_setup(test_dumps_are_bounded, func_setup),
 #endif
     };

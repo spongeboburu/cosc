@@ -168,6 +168,46 @@ static void test_signature_invalid_psize(void **state)
 }
 
 #ifndef COSC_NOPATTERN
+static void test_signature_match(void **state)
+{
+    for (cosc_int32 prefix = 0; prefix <= 1; prefix++)
+    {
+        cosc_int32 size = cosc_write_signature(
+            buffer, sizeof(buffer), "/x", 2, ",i", 2, prefix ? -1 : 0
+        );
+        assert_int_equal(size, prefix ? 12 : 8);
+        assert_int_equal(cosc_signature_match(
+            buffer, size, "/x", 2, "i", 1, prefix
+        ), 1);
+        assert_int_equal(cosc_signature_match(
+            buffer, size, "/y", 2, "i", 1, prefix
+        ), 0);
+        assert_int_equal(cosc_signature_match(
+            buffer, size, "/x", 2, "f", 1, prefix
+        ), 0);
+    }
+}
+
+static void test_signature_match_unterminated_address(void **state)
+{
+    assert_int_equal(cosc_signature_match("abcdefgh", 8, "*", 1, "*", 1, 0), 0);
+    assert_int_equal(cosc_write_int32(buffer, 4, 8), 4);
+    memcpy(buffer + 4, "abcdefgh", 8);
+    assert_int_equal(cosc_signature_match(buffer, 12, "*", 1, "*", 1, 1), 0);
+}
+
+static void test_signature_match_incomplete_typetag(void **state)
+{
+    assert_int_equal(cosc_signature_match("/hello\0", 8, "/hello", 6, "*", 1, 0), 0);
+    assert_int_equal(cosc_signature_match("/x\0\0,iii", 8, "/x", 2, "iii", 3, 0), 0);
+    assert_int_equal(cosc_signature_match("/x\0\0,iii", 9, "/x", 2, "iii", 3, 0), 0);
+
+    // The typetag terminator is in the buffer but outside the packet.
+    assert_int_equal(cosc_write_int32(buffer, 4, 8), 4);
+    memcpy(buffer + 4, "/x\0\0,iii", 8);
+    assert_int_equal(cosc_signature_match(buffer, 16, "/x", 2, "iii", 3, 1), 0);
+}
+
 static void test_signature_match_prefix_bounds(void **state)
 {
     cosc_int32 ret;
@@ -203,6 +243,9 @@ int main(void)
         cmocka_unit_test_setup(test_signature_psize, func_setup),
         cmocka_unit_test_setup(test_signature_invalid_psize, func_setup),
 #ifndef COSC_NOPATTERN
+        cmocka_unit_test_setup(test_signature_match, func_setup),
+        cmocka_unit_test_setup(test_signature_match_unterminated_address, func_setup),
+        cmocka_unit_test_setup(test_signature_match_incomplete_typetag, func_setup),
         cmocka_unit_test_setup(test_signature_match_prefix_bounds, func_setup),
 #endif
     };

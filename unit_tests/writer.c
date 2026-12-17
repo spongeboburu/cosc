@@ -87,6 +87,30 @@ static void test_empty_bundle_prefix(void **state)
     assert_int_equal(cosc_serial_get_size(&writer), 40);
 }
 
+static void test_nested_message_capacity(void **state)
+{
+    cosc_uint64 timetag = COSC_INT64_INIT_ZERO;
+    unsigned char packet[44];
+    for (cosc_int32 size = 43; size <= 44; size++)
+    {
+        cosc_writer_setup(&writer, packet, size, levels, level_max, COSC_SERIAL_PSIZE);
+        assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, ",", 1), 12);
+        assert_int_equal(cosc_writer_end_message(&writer), 0);
+        assert_int_equal(cosc_writer_start_bundle(&writer, timetag), 20);
+        cosc_int32 result = cosc_writer_start_message(&writer, "/b", 2, ",", 1);
+        if (size == 43)
+        {
+            assert_int_equal(result, COSC_EOVERRUN);
+            assert_int_equal(cosc_serial_get_size(&writer), 32);
+            continue;
+        }
+        assert_int_equal(result, 12);
+        assert_int_equal(cosc_writer_end_message(&writer), 0);
+        assert_int_equal(cosc_writer_end_bundle(&writer), 0);
+        assert_int_equal(cosc_serial_get_size(&writer), 44);
+    }
+}
+
 static void test_empty_message_noprefix(void **state)
 {
     cosc_writer_setup(&writer, buffer, sizeof(buffer), levels, level_max, 0);
@@ -236,6 +260,8 @@ static void test_message_noarray(void **state)
 static void test_message_array(void **state)
 {
     cosc_writer_setup(&writer, buffer, sizeof(buffer), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, ",[i][f]", 7), COSC_ETYPE);
+    assert_int_equal(cosc_serial_get_size(&writer), 0);
     assert_int_equal(cosc_writer_start_message(&writer, "abc", 4, ",i[fff]", 1024), 16);
     assert_int_equal(cosc_serial_get_size(&writer), 16);
     assert_int_equal(cosc_serial_get_msgtype(&writer), 'i');
@@ -278,6 +304,43 @@ static void test_message_unfinished_array(void **state)
 }
 #endif
 
+static void test_blob_exact_fit(void **state)
+{
+    unsigned char packet[16];
+    for (cosc_int32 size = 0; size <= 4; size++)
+    {
+        cosc_int32 capacity = size == 0 ? 12 : 16;
+        cosc_int32 stored_size;
+        memset(packet, 0xff, sizeof(packet));
+        cosc_writer_setup(&writer, packet, capacity, levels, level_max, 0);
+        assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, ",b", 2), 8);
+        assert_int_equal(cosc_writer_start_blob(&writer), 4);
+        assert_int_equal(cosc_writer_bytes(&writer, "abcd", size), size);
+        assert_int_equal(cosc_writer_end_blob(&writer), capacity - 12 - size);
+        assert_int_equal(cosc_writer_end_message(&writer), 0);
+        assert_int_equal(cosc_serial_get_size(&writer), capacity);
+        assert_int_equal(cosc_read_int32(packet + 8, 4, &stored_size), 4);
+        assert_int_equal(stored_size, size);
+        assert_memory_equal(packet + 12, "abcd", size);
+        for (cosc_int32 i = 12 + size; i < capacity; i++)
+            assert_int_equal(packet[i], 0);
+    }
+}
+
+static void test_blob_insufficient_padding(void **state)
+{
+    unsigned char packet[16];
+    memset(packet, 0xff, sizeof(packet));
+    cosc_writer_setup(&writer, packet, 15, levels, level_max, 0);
+    assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, ",b", 2), 8);
+    assert_int_equal(cosc_writer_start_blob(&writer), 4);
+    assert_int_equal(cosc_writer_bytes(&writer, "ab", 2), 2);
+    assert_int_equal(cosc_writer_end_blob(&writer), COSC_EOVERRUN);
+    assert_int_equal(cosc_serial_get_size(&writer), 14);
+    assert_int_equal(packet[14], 0xff);
+    assert_int_equal(packet[15], 0xff);
+}
+
 static void test_blob_unfinished(void **state)
 {
     cosc_writer_setup(&writer, buffer, sizeof(buffer), levels, level_max, COSC_SERIAL_PSIZE);
@@ -301,12 +364,15 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup_teardown(test_empty_bundle_noprefix, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_empty_bundle_prefix, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_nested_message_capacity, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_empty_message_noprefix, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_empty_message_prefix, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_bundle_empty_messages_noprefix, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_bundle_empty_messages_prefix, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_message_noarray, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_message_unfinished_noarray, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_blob_exact_fit, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_blob_insufficient_padding, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_blob_unfinished, func_setup, func_teardown),
 #ifndef COSC_NOARRAY
         cmocka_unit_test_setup_teardown(test_message_array, func_setup, func_teardown),

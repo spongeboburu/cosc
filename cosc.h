@@ -14,6 +14,7 @@
  * - @ref COSC_NOFLOAT32 to typedef `cosc_float32` as @ref cosc_uint32.
  * - @ref COSC_NOFLOAT64 to typedef `cosc_float64` as @ref cosc_64bits.
  * - @ref COSC_NOPATTERN to remove the pattern validation and matching functions.
+ * - @ref COSC_PATTERN_MAX to set the maximum pattern length in bytes.
  * - @ref COSC_NOSWAP for no endian swapping.
  * - @ref COSC_NOARRAY to remove the support for arrays.
  * - @ref COSC_NODUMP to remove the dump functions.
@@ -769,7 +770,7 @@ COSC_API cosc_int32 cosc_big_endian(void);
 
 /**
  * Check if an address character is valid.
- * @param c The character.
+ * @param c The unsigned byte value. Values outside 0 to 255 are invalid.
  * @returns Non-zero if valid or zero if invalid.
  */
 COSC_API cosc_int32 cosc_address_char_validate(
@@ -785,7 +786,11 @@ COSC_API cosc_int32 cosc_address_char_validate(
  * @returns Non-zero if valid or zero if invalid.
  * @note If the address is valid the value stored to @p invalid
  * will be -1.
- * @note Invalid characters are "#*,?[]{}" and any ASCII <= 32.
+ * @note An address must start with '/'. The first null byte ends it.
+ * @note The characters "#*,?[]{}" and bytes with unsigned values from
+ * 1 to 32 inclusive are invalid.
+ * @note Bytes from 128 to 255 are accepted. This function does not
+ * validate UTF-8 or any other character encoding.
  * @see cosc_typetag_validate() and cosc_pattern_validate().
  */
 COSC_API cosc_int32 cosc_address_validate(
@@ -810,13 +815,12 @@ COSC_API cosc_int32 cosc_typetag_char_validate(
  * @param[out] invalid If non-NULL and the function returns 0
  * the index of the invalid character is stored here.
  * @returns Non-zero if valid or zero if invalid.
- * @note If the typetag is valid or @p s_n <= 0 or @p s is empty the value
- * stored to @p invalid will be -1.
- * @note If the function returns 0 and the value stored to @p invalid
- * is >= @p s_n it means the typetag ended unexpectedly, probably
- * due to an unclosed array '[' marker.
- * @note Typetags must always start with ',', even if they contain
- * no types.
+ * @note A valid typetag starts with ',' and may contain at most one
+ * array. Its closing ']' must be the last character. With
+ * @ref COSC_NOARRAY, both array delimiters are invalid.
+ * @note A valid typetag or an empty input sets @p invalid to -1.
+ * An unclosed array reports the length of the typetag. A character
+ * after ']' reports the index of the first such character.
  * @see cosc_address_validate() and cosc_pattern_validate().
  */
 COSC_API cosc_int32 cosc_typetag_validate(
@@ -833,7 +837,7 @@ COSC_API cosc_int32 cosc_typetag_validate(
  * @param typetag The typetag.
  * @param typetag_n Read at most this many bytes from @p typetag.
  * @param[out] array_members If non-NULL store the number of payload types
- * that belong to an array, i.e is inside the array syntax.
+ * between the opening and closing array delimiters.
  * @returns The total number of types with payload found in @p typetag.
  * @note This function does not exit early or report any errors for
  * invalid typetags.
@@ -855,34 +859,74 @@ COSC_API cosc_int32 cosc_typetag_payload(
 #ifndef COSC_NOPATTERN
 
 /**
- * Check if an pattern character is valid.
+ * Maximum pattern length in bytes (default 1024), excluding the null
+ * terminator but including any leading comma. This limit applies to
+ * the pattern only. The input being matched may be longer.
+ * The matcher uses two local bitsets of one bit per pattern byte plus
+ * one final state, each rounded up to a whole number of 32-bit words.
+ */
+#ifndef COSC_PATTERN_MAX
+#define COSC_PATTERN_MAX 1024
+#endif
+#if COSC_PATTERN_MAX < 1 || COSC_PATTERN_MAX >= COSC_SIZE_MAX
+#error "COSC_PATTERN_MAX must be positive and less than COSC_SIZE_MAX"
+#endif
+
+/**
+ * Check if a typetag pattern character is valid.
  * @param c The character.
  * @returns Non-zero if valid or zero if invalid.
+ * @see cosc_pattern_validate() and cosc_pattern_match().
  * @remark This function is not available if @ref COSC_NOPATTERN
  * was defined when compiling.
+ *
+ * Valid characters are the typetag types accepted by
+ * cosc_typetag_char_validate() plus the pattern characters
+ * '*', '?', '[', ']', '!', '-', '{', '}', '#', 'B' and ','.
+ * 'B' matches a boolean. A comma separates alternatives in braces
+ * or serves as the optional prefix of a typetag pattern.
+ *
+ * This function applies only to typetag patterns. It rejects characters
+ * allowed in address patterns, such as '/' and most letters of the
+ * alphabet. It is not used by cosc_pattern_validate().
  */
 COSC_API cosc_int32 cosc_pattern_char_validate(
     cosc_int32 c
 );
 
 /**
- * Scan matching pattern for invalid characters.
- * @param s The pattern.
+ * Validate the syntax of an address or typetag matching pattern.
+ * @param s The pattern. May be NULL only if @p s_n <= 0.
  * @param s_n Read at most this many bytes from @p s.
- * @param[out] invalid If non-NULL and the function returns 0
- * the index of the invalid character is stored here.
+ * @param[out] invalid If non-NULL, receives -1 for a valid pattern
+ * or the error position described below.
  * @returns Non-zero if valid or zero if invalid.
- * @note If the pattern is valid or @p s_n <= 0 or @p s is empty the value
- * stored to @p invalid will be -1.
- * @note If the function returns 0 and the value stored to @p invalid
- * is >= @p s_n it means the pattern ended unexpectedly, probably
- * due to an unclosed '[' or '{' marker.
  * @see cosc_address_validate(), cosc_typetag_validate() and
  * cosc_pattern_match().
- * @note When matching typetags the comma prefix and any array
- * syntax characters are removed from the matching.
  * @remark This function is not available if @ref COSC_NOPATTERN
  * was defined when compiling.
+ *
+ * The first null byte ends the pattern and is excluded from its length.
+ * An empty pattern (@p s_n <= 0 or @p s is empty) is valid.
+ *
+ * A pattern is invalid if:
+ *
+ * - It contains a byte with an unsigned value from 1 to 32 inclusive.
+ * - A '[' or '{' is not closed by its matching ']' or '}'.
+ * - A ']' or '}' appears without a matching opening '[' or '{'.
+ * - Brackets are nested, i.e. any '[' or '{' appears before the previous
+ *   one is closed.
+ * - A '/' occurs inside square brackets or braces.
+ * - It exceeds @ref COSC_PATTERN_MAX bytes.
+ *
+ * All other characters are accepted. The function does not check that
+ * an address pattern starts with '/' or that the characters of a typetag
+ * pattern are valid types.
+ *
+ * For an invalid pattern, @p invalid receives the offending byte's index.
+ * An unclosed group reports the pattern length. An oversized pattern
+ * reports @ref COSC_PATTERN_MAX. If several rules are broken, which
+ * error is reported is unspecified.
  */
 COSC_API cosc_int32 cosc_pattern_validate(
     const char *s,
@@ -896,28 +940,25 @@ COSC_API cosc_int32 cosc_pattern_validate(
  * @param s_n Read at most this many bytes from @p s.
  * @param pattern The matching pattern.
  * @param pattern_n Read at most this many bytes from @p pattern.
- * @returns Non-zero when matching or zero for no match.
- * @note Because square brackets collide with the array syntax
- * of OSC typetags the array brackets are ignored when matching.
- * @note For typetags the comma prefix and array brackets are ignored
- * and should be omitted from the @p pattern.
+ * @returns Non-zero for a full match. An invalid pattern, a pattern
+ * longer than @ref COSC_PATTERN_MAX or a mismatch returns zero.
+ * @note A leading comma in @p s selects typetag matching. The leading
+ * comma in @p pattern is optional. With array support enabled, array
+ * brackets in @p s are skipped. Brackets in @p pattern denote sets.
+ * @note Matching operates on bytes. In addresses, only a literal '/'
+ * can match a '/' separator.
  * @remark This function is not available if @ref COSC_NOPATTERN
  * was defined when compiling.
  *
- * Pattern syntax:
- *
- * - `*` match zero or more characters.
- * - `[]` match any character inside square brackets.
- * - `{}` match any comma separated string inside curly brackets.
- * - '?' match a single character.
- *
- * Extended syntax for typetags, not part of the OSC specification:
- *
- * - '#' for typetags match a numeric type ('i', 'f', 'r', 'h', 't' and 'd').
- * - '#' for addresses match a base-10 digit (0-9).
- * - 'B' match a boolean ('T' or 'F').
- *
- * When matching addresses '#' is simply ignored.
+ * - `*` matches zero or more bytes and `?` matches one byte.
+ * - `[abc]` matches one listed byte. Ranges such as `[a-z]` include
+ *   both endpoints in unsigned byte order. A trailing '-' is literal.
+ * - `[!abc]` matches one byte outside the set. Only an initial '!'
+ *   negates a set. An empty set `[]` matches the empty string.
+ * - `{foo,bar}` matches either literal string. Alternatives may be empty.
+ * - As extensions, '#' matches a decimal digit in addresses or a numeric
+ *   type ('i', 'f', 'r', 'h', 't' or 'd') in typetags. 'B' matches a
+ *   boolean ('T' or 'F') in typetags and is literal in addresses.
  */
 COSC_API cosc_int32 cosc_pattern_match(
     const char *s,
@@ -936,7 +977,8 @@ COSC_API cosc_int32 cosc_pattern_match(
  * @param tpattern_n Read at most this many bytes from @p tpattern.
  * @param prefix Non-zero to expect a message with a 32-bit signed
  * size integer prefix.
- * @returns Non-zero when matching or zero for no match.
+ * @returns Non-zero if both patterns match, or zero if either
+ * pattern does not match or the signature cannot be read.
  * @remark This function is not available if @ref COSC_NOPATTERN
  * was defined when compiling.
  */
@@ -955,13 +997,14 @@ COSC_API cosc_int32 cosc_signature_match(
 #ifndef COSC_NOTIMETAG
 
 /**
- * Convert a timetag to seconds and nanoseconds.
+ * Convert a timetag to seconds and nanoseconds, rounding to the nearest
+ * nanosecond. Exact half-nanosecond ties round up.
  * @param timetag The timetag.
- * @param[out] nanos If non-NULL store the nanoseconds here.
- * @returns The seconds.
- * @note Because a timetag's fraction of a second is greater
- * than a nanosecond the returned @p nanos will have
- * a loss of precision.
+ * @param[out] nanos If non-NULL, receives the fractional part in
+ * nanoseconds, from 0 to 999999999 inclusive.
+ * @returns The whole seconds after rounding, even if @p nanos is NULL.
+ * @note Rounding can carry into the next second. The 32-bit seconds
+ * field wraps from 0xffffffff to 0.
  * @note This function is not available if cosc was built with
  * @ref COSC_NOTIMETAG.
  */
@@ -971,9 +1014,11 @@ COSC_API cosc_uint32 cosc_timetag_to_time(
 );
 
 /**
- * Convert time to a timetag.
+ * Convert time to a timetag, rounding to the nearest multiple of
+ * 1/2^32 seconds.
  * @param seconds The time in seconds.
- * @param nanos The time nanos.
+ * @param nanos Additional nanoseconds. Whole seconds are added to
+ * @p seconds with 32-bit wraparound.
  * @returns The timetag.
  * @note This function is not available if cosc was built with
  * @ref COSC_NOTIMETAG.
@@ -1355,6 +1400,8 @@ COSC_API cosc_int32 cosc_read_blob(
 
 /**
  * Write an ASCII character.
+ * The low 8 bits of @p value are zero-extended to 32 bits and written
+ * in big-endian order, or native order with @ref COSC_NOSWAP.
  * @param[out] buffer If non-NULL store the OSC data here, if NULL
  * then no bytes are stored.
  * @param size Store at most this many bytes to @p buffer.
@@ -1375,6 +1422,8 @@ COSC_API cosc_int32 cosc_write_char(
 
 /**
  * Read an ASCII character.
+ * The low 8 bits of the 32-bit word give a value from 0 to 255.
+ * The word uses big-endian order, or native order with @ref COSC_NOSWAP.
  * @param buffer Read bytes from this buffer.
  * @param size Read at most this many bytes from @p buffer.
  * @param[out] value If non-NULL and the function does not return a
@@ -1620,11 +1669,11 @@ COSC_API cosc_int32 cosc_read_value(
  * if the operation fails.
  * @note If @p values_n is less than the values specified by @p typetag
  * the remaining values are written as zero/empty.
- * @note Array declarations are ignored if @ref COSC_NOARRAY was
- * defined when building.
+ * @note Only one array is allowed, at the end of the type list.
+ * With @ref COSC_NOARRAY, array delimiters cause @ref COSC_ETYPE.
  *
  * - @ref COSC_EOVERRUN if @p buffer is non-NULL and @p size is too small.
- * - @ref COSC_ESIZEMAX if @p size > @ref COSC_SIZE_MAX.
+ * - @ref COSC_ESIZEMAX if the encoded size exceeds @ref COSC_SIZE_MAX.
  * - @ref COSC_ETYPE if one of the @p types is invalid.
  */
 COSC_API cosc_int32 cosc_write_values(
@@ -1654,13 +1703,13 @@ COSC_API cosc_int32 cosc_write_values(
  * operation fails.
  * @note If @p values_n is less than the values specified by @p types
  * the remaining values are discarded.
- * @note Array declarations are ignored if @ref COSC_NOARRAY was
- * defined when building.
+ * @note Only one array is allowed, at the end of the type list.
+ * With @ref COSC_NOARRAY, array delimiters cause @ref COSC_ETYPE.
  * @note The value of @p exit_early has no effect if @ref COSC_NOARRAY was
  * defined when building.
  *
  * - @ref COSC_EOVERRUN if @p size is too small.
- * - @ref COSC_ESIZEMAX if @p size > @ref COSC_SIZE_MAX.
+ * - @ref COSC_ESIZEMAX if the encoded size exceeds @ref COSC_SIZE_MAX.
  * - @ref COSC_ETYPE if @p type is invalid.
  */
 COSC_API cosc_int32 cosc_read_values(
@@ -1683,19 +1732,19 @@ COSC_API cosc_int32 cosc_read_values(
  * @param psize 0 for no packet size integer, < 0 to write a packet
  * size integer based on the signature data or > 0 to set the
  * packet size to a specific value.
- * @param[out] value_count If non-NULL the number of written values is
- * stored here.
+ * @param[out] value_count If non-NULL, receives zero on failure or
+ * the number of values written or sized on success.
  * @returns The number of written bytes if @p buffer is non-NULL,
  * the required size if @p buffer is NULL or a negative error code
  * if the operation fails.
  * @note The message address is NOT validated.
  * @note If message.values_n is less than the values specified
  * in message.typetag the rest of the values will be written as zero/empty.
- * @note Array declarations are ignored if @ref COSC_NOARRAY was
- * defined when building.
+ * @note Only one array is allowed, at the end of the type list.
+ * With @ref COSC_NOARRAY, array delimiters cause @ref COSC_ETYPE.
  *
  * - @ref COSC_EOVERRUN if @p buffer is non-NULL and @p size is too small.
- * - @ref COSC_ESIZEMAX if @p size > @ref COSC_SIZE_MAX.
+ * - @ref COSC_ESIZEMAX if the encoded size exceeds @ref COSC_SIZE_MAX.
  * - @ref COSC_ETYPE if message typetag is invalid.
  * - @ref COSC_EPSIZE if @p size > 0 and is invalid or too small.
  */
@@ -1716,8 +1765,8 @@ COSC_API cosc_int32 cosc_write_message(
  * before the message and store it here, may be 0 if the function
  * fails before reading it. NULL if you are not expecting any packet
  * size integer at the start of the buffer.
- * @param[out] value_count If non-NULL the number of read values is
- * stored here.
+ * @param[out] value_count If non-NULL, receives zero on failure or
+ * the number of values read on success.
  * @param exit_early If non-zero and the @p types have an array specified
  * the function will stop reading more array members and exit early even
  * if there are more bytes left in @p buffer.
@@ -1726,13 +1775,13 @@ COSC_API cosc_int32 cosc_write_message(
  * @note The message address is NOT validated.
  * @note If message.values_n is less than the values specified
  * in message.typetag the rest of the values will be read and discarded.
- * @note Array declarations are ignored if @ref COSC_NOARRAY was
- * defined when building.
+ * @note Only one array is allowed, at the end of the type list.
+ * With @ref COSC_NOARRAY, array delimiters cause @ref COSC_ETYPE.
  * @note The value of @p exit_early has no effect if @ref COSC_NOARRAY was
  * defined when building.
  *
  * - @ref COSC_EOVERRUN if @p size is too small.
- * - @ref COSC_ESIZEMAX if @p size > @ref COSC_SIZE_MAX.
+ * - @ref COSC_ESIZEMAX if the encoded size exceeds @ref COSC_SIZE_MAX.
  * - @ref COSC_ETYPE if the message typetag is invalid.
  * - @ref COSC_EPSIZE if the packet size prefix is invalid.
  */
@@ -1861,6 +1910,8 @@ COSC_API void cosc_writer_setup(
 
 /**
  * Start a new bundle level.
+ * A bundle can start at the top level, inside another bundle or inside
+ * a blob. Nested bundles always include a four-byte size prefix.
  * @param serial The serial.
  * @param timetag A timetag for the bundle.
  * @returns The number of written bytes or a negative error
@@ -1915,6 +1966,7 @@ COSC_API cosc_int32 cosc_writer_end_bundle(
  * - @ref COSC_EOVERRUN if the operation will overrun the buffer.
  * - @ref COSC_ELEVELMAX the maximum number of levels is reached.
  * - @ref COSC_ELEVELTYPE if the current level does not accept a message.
+ * - @ref COSC_ETYPE if the typetag is invalid.
  */
 COSC_API cosc_int32 cosc_writer_start_message(
     struct cosc_serial *serial,
@@ -2171,6 +2223,7 @@ COSC_API cosc_int32 cosc_writer_blob(
 
 /**
  * Write an ASCII character.
+ * Uses the same encoding as cosc_write_char().
  * @param serial The serial.
  * @param value The value.
  * @returns The number of written bytes or a negative error
@@ -2358,15 +2411,14 @@ COSC_API void cosc_reader_setup(
 );
 
 /**
- * Check if the buffer has a bundle at the current read size.
+ * Check for a bundle at the current position without advancing the reader.
+ * This works at the top level and inside bundles and blobs, even when
+ * no more levels are available.
  * @param serial The serial.
- * @param[out] timetag If non-NULL and the function does not return a
- * negative error code the timestamp is stored here.
- * @param psize If non-NULL and the function does not return a negative
- * error code stored the packet size here, will be 0 if there is no
- * packet size.
- * @returns The number of read bytes or a negative error
- * code on failure.
+ * @param[out] timetag If non-NULL, receives the timetag on success.
+ * @param[out] psize If non-NULL, receives the packet size excluding the
+ * prefix on success, or zero for an unprefixed bundle.
+ * @returns The header size including any prefix, or a negative error code.
  * @remark This function is not available if @ref COSC_NOREADER
  * was defined when compiling.
  *
@@ -2385,6 +2437,8 @@ COSC_API cosc_int32 cosc_reader_peek_bundle(
 
 /**
  * Start a new bundle level.
+ * A bundle can start at the top level, inside another bundle or inside
+ * a blob. Nested bundles always require a four-byte size prefix.
  * @param serial The serial.
  * @param[out] timetag If non-NULL and the function does not return a
  * negative error code the timestamp is stored here.
@@ -2447,6 +2501,7 @@ COSC_API cosc_int32 cosc_reader_end_bundle(
  * - @ref COSC_EOVERRUN if the operation will overrun the buffer.
  * - @ref COSC_ELEVELMAX the maximum number of levels is reached.
  * - @ref COSC_ELEVELTYPE if the current level does not accept a message.
+ * - @ref COSC_ETYPE if a type follows the closing ']' of an array.
  */
 COSC_API cosc_int32 cosc_reader_start_message(
     struct cosc_serial *serial,
@@ -2459,9 +2514,8 @@ COSC_API cosc_int32 cosc_reader_start_message(
 /**
  * End a message level.
  * @param serial The serial.
- * @param exit_early If non-zero and the @p types have an array specified
- * the function will stop reading more array members and exit early even
- * if there are more bytes left in @p buffer.
+ * @param exit_early If non-zero, stop at the next array boundary
+ * ('[' or ']'). Any values before that boundary are still required.
  * @returns The number of read bytes or a negative error
  * code on failure.
  * @remark This function is not available if @ref COSC_NOREADER
@@ -2471,6 +2525,8 @@ COSC_API cosc_int32 cosc_reader_start_message(
  *
  * - @ref COSC_EINVAL if the serial was setup as a writer.
  * - @ref COSC_ELEVELTYPE if the current level is not a message.
+ * - @ref COSC_EOVERRUN if the message ends before a required value
+ *   can be read.
  */
 COSC_API cosc_int32 cosc_reader_end_message(
     struct cosc_serial *serial,
@@ -2484,8 +2540,9 @@ COSC_API cosc_int32 cosc_reader_end_message(
  * a negative error code the BLOB data size is stored here.
  * @returns The number of read bytes or a negative error
  * code on failure.
- * @note To read raw bytes to a started blob level use
- * cosc_reader_bytes().
+ * @note The entire blob, including its padding, must fit in the
+ * enclosing level. Only the payload is available for reading.
+ * Use cosc_reader_bytes() to read raw payload bytes.
  * @remark This function is not available if @ref COSC_NOREADER
  * was defined when compiling.
  *
@@ -2504,16 +2561,15 @@ COSC_API cosc_int32 cosc_reader_start_blob(
 /**
  * End a blob level.
  * @param serial The serial.
- * @returns The number of read bytes or a negative error
- * code on failure.
+ * @returns The number of bytes skipped, including unread payload and
+ * padding, or a negative error code on failure.
  * @remark This function is not available if @ref COSC_NOREADER
  * was defined when compiling.
  *
  * Error codes:
  *
  * - @ref COSC_EINVAL if the serial was setup as a writer.
- * - @ref COSC_EOVERRUN if the operation will overrun the buffer, this
- *   can happen if the blob needs to add pad bytes.
+ * - @ref COSC_ESIZEMAX if the padded blob exceeds @ref COSC_SIZE_MAX.
  * - @ref COSC_ELEVELTYPE if the current level is not a blob.
  */
 COSC_API cosc_int32 cosc_reader_end_blob(
@@ -2723,6 +2779,7 @@ COSC_API cosc_int32 cosc_reader_blob(
 
 /**
  * Read an ASCII character.
+ * Uses the same decoding as cosc_read_char().
  * @param serial The serial.
  * @param[out] value If non-NULL and the function does not return a
  * negative error code the value is stored here.
@@ -2826,7 +2883,7 @@ COSC_API cosc_int32 cosc_reader_message(
 );
 
 /**
- * Read bytes to a started blob level.
+ * Read bytes from the current blob payload.
  * @param serial The serial.
  * @param[out] value If non-NULL store read bytes here
  * or NULL to discard the bytes.
@@ -2839,7 +2896,7 @@ COSC_API cosc_int32 cosc_reader_message(
  * Error codes:
  *
  * - @ref COSC_EINVAL if the serial was setup as a writer.
- * - @ref COSC_EOVERRUN if the operation will overrun the buffer.
+ * - @ref COSC_EOVERRUN if @p value_n exceeds the remaining payload.
  * - @ref COSC_ELEVELTYPE if the current level does not accept the value.
  */
 COSC_API cosc_int32 cosc_reader_bytes(

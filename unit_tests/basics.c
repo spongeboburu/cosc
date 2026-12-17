@@ -154,16 +154,53 @@ static void test_float32_overrun(void **state)
 
 #endif /* COSC_NOFLOAT32 */
 
+static const cosc_int32 char_values[] = {0, 0x41, 0x7f, 0x80, 0xff, 0x141};
+
 static void test_char(void **state)
 {
-    cosc_int32 ret;
-    cosc_int32 value = 0;
-    ret = cosc_write_char(buffer, sizeof(buffer), 'A');
-    assert_int_equal(ret, 4);
-    ret = cosc_read_char(buffer, sizeof(buffer), &value);
-    assert_int_equal(ret, 4);
-    assert_int_equal(value, 'A');
+    cosc_int32 value;
+    for (size_t i = 0; i < sizeof(char_values) / sizeof(char_values[0]); i++)
+    {
+        cosc_uint32 code = char_values[i] & 0xff;
+        assert_int_equal(cosc_write_char(buffer, 4, char_values[i]), 4);
+#ifdef COSC_NOSWAP
+        assert_memory_equal(buffer, &code, 4);
+#else
+        const unsigned char expected[] = {0, 0, 0, (unsigned char)code};
+        assert_memory_equal(buffer, expected, 4);
+#endif
+        assert_int_equal(cosc_read_char(buffer, 4, &value), 4);
+        assert_int_equal(value, code);
+    }
+    assert_int_equal(cosc_write_uint32(buffer, 4, 0x12345680), 4);
+    assert_int_equal(cosc_read_char(buffer, 4, &value), 4);
+    assert_int_equal(value, 0x80);
 }
+
+#if !defined(COSC_NOWRITER) && !defined(COSC_NOREADER)
+static void test_char_serial(void **state)
+{
+    struct cosc_serial serial;
+    struct cosc_level level;
+    for (size_t i = 0; i < sizeof(char_values) / sizeof(char_values[0]); i++)
+    {
+        cosc_int32 value;
+        char expected[4];
+        cosc_writer_setup(&serial, buffer, 12, &level, 1, 0);
+        assert_int_equal(cosc_writer_start_message(&serial, "/x", 2, ",c", 2), 8);
+        assert_int_equal(cosc_writer_char(&serial, char_values[i]), 4);
+        assert_int_equal(cosc_writer_end_message(&serial), 0);
+        assert_int_equal(cosc_write_char(expected, 4, char_values[i]), 4);
+        assert_memory_equal(buffer + 8, expected, 4);
+
+        cosc_reader_setup(&serial, buffer, 12, &level, 1, 0);
+        assert_int_equal(cosc_reader_start_message(&serial, NULL, NULL, NULL, NULL), 8);
+        assert_int_equal(cosc_reader_char(&serial, &value), 4);
+        assert_int_equal(value, char_values[i] & 0xff);
+        assert_int_equal(cosc_reader_end_message(&serial, 0), 0);
+    }
+}
+#endif
 
 static void test_char_null(void **state)
 {
@@ -594,6 +631,126 @@ static void test_blob_psize(void **state)
     assert_int_equal(ret, COSC_ESIZEMAX);
 }
 
+#if !defined(COSC_NOWRITER) && !defined(COSC_NOREADER)
+static void write_bundle_message(struct cosc_serial *writer, const char *address)
+{
+    assert_int_equal(cosc_writer_start_message(writer, address, 2, ",", 1), 12);
+    assert_int_equal(cosc_writer_end_message(writer), 0);
+}
+
+static void read_bundle_message(struct cosc_serial *reader, const char *expected)
+{
+    const char *address;
+    assert_int_equal(cosc_reader_start_message(reader, &address, NULL, NULL, NULL), 12);
+    assert_string_equal(address, expected);
+    assert_int_equal(cosc_reader_end_message(reader, 0), 0);
+}
+
+static void check_bundle_header(struct cosc_serial *reader, cosc_uint64 expected,
+                                cosc_int32 size)
+{
+    cosc_int32 offset = cosc_serial_get_size(reader), psize;
+    cosc_uint64 tag;
+    cosc_int32 header = size ? 20 : 16;
+    assert_int_equal(cosc_reader_peek_bundle(reader, &tag, &psize), header);
+    assert_int_equal(cosc_serial_get_size(reader), offset);
+    assert_int_equal(psize, size);
+    assert_memory_equal(&tag, &expected, sizeof(tag));
+    assert_int_equal(cosc_reader_start_bundle(reader, &tag), header);
+    assert_memory_equal(&tag, &expected, sizeof(tag));
+}
+
+static void test_nested_bundles(void **state)
+{
+    struct cosc_serial serial;
+    struct cosc_level levels[4];
+#ifdef COSC_NOINT64
+    const cosc_uint64 tags[] = {
+        COSC_64BITS_INIT(1, 0), COSC_64BITS_INIT(2, 0), COSC_64BITS_INIT(3, 0)
+    };
+#else
+    const cosc_uint64 tags[] = {1ULL << 32, 2ULL << 32, 3ULL << 32};
+#endif
+    for (int prefix = 0; prefix <= 1; prefix++)
+    {
+        cosc_int32 size = prefix ? 108 : 104;
+        cosc_uint32 flags = prefix ? COSC_SERIAL_PSIZE : 0;
+        cosc_writer_setup(&serial, buffer, size, levels, 4, flags);
+        assert_int_equal(cosc_writer_start_bundle(&serial, tags[0]), prefix ? 20 : 16);
+        write_bundle_message(&serial, "/1");
+        assert_int_equal(cosc_writer_start_bundle(&serial, tags[1]), 20);
+        write_bundle_message(&serial, "/2");
+        assert_int_equal(cosc_writer_start_bundle(&serial, tags[2]), 20);
+        write_bundle_message(&serial, "/3");
+        assert_int_equal(cosc_writer_end_bundle(&serial), 0);
+        assert_int_equal(cosc_writer_end_bundle(&serial), 0);
+        write_bundle_message(&serial, "/4");
+        assert_int_equal(cosc_writer_end_bundle(&serial), 0);
+        assert_int_equal(cosc_serial_get_size(&serial), size);
+
+        cosc_reader_setup(&serial, buffer, size, levels, 4, flags);
+        check_bundle_header(&serial, tags[0], prefix ? 104 : 0);
+        read_bundle_message(&serial, "/1");
+        check_bundle_header(&serial, tags[1], 60);
+        read_bundle_message(&serial, "/2");
+        check_bundle_header(&serial, tags[2], 28);
+        read_bundle_message(&serial, "/3");
+        assert_int_equal(cosc_reader_end_bundle(&serial), 0);
+        assert_int_equal(cosc_reader_end_bundle(&serial), 0);
+        read_bundle_message(&serial, "/4");
+        assert_int_equal(cosc_reader_end_bundle(&serial), 0);
+        assert_int_equal(cosc_serial_get_size(&serial), size);
+
+        // Skipping the middle bundle must leave its sibling readable.
+        cosc_reader_setup(&serial, buffer, size, levels, 4, flags);
+        check_bundle_header(&serial, tags[0], prefix ? 104 : 0);
+        read_bundle_message(&serial, "/1");
+        check_bundle_header(&serial, tags[1], 60);
+        assert_int_equal(cosc_reader_end_bundle(&serial), 44);
+        read_bundle_message(&serial, "/4");
+        assert_int_equal(cosc_reader_end_bundle(&serial), 0);
+    }
+}
+
+static void test_nested_bundle_limits(void **state)
+{
+    struct cosc_serial serial;
+    struct cosc_level levels[2];
+    cosc_uint64 tag = COSC_INT64_INIT_ZERO;
+    cosc_writer_setup(&serial, buffer, 35, levels, 2, 0);
+    assert_int_equal(cosc_writer_start_bundle(&serial, tag), 16);
+    assert_int_equal(cosc_writer_start_bundle(&serial, tag), COSC_EOVERRUN);
+    assert_int_equal(cosc_serial_get_size(&serial), 16);
+
+    cosc_writer_setup(&serial, buffer, 36, levels, 2, 0);
+    assert_int_equal(cosc_writer_start_bundle(&serial, tag), 16);
+    assert_int_equal(cosc_writer_start_bundle(&serial, tag), 20);
+    assert_int_equal(cosc_writer_start_bundle(&serial, tag), COSC_ELEVELMAX);
+    assert_int_equal(cosc_writer_end_bundle(&serial), 0);
+    assert_int_equal(cosc_writer_end_bundle(&serial), 0);
+
+    cosc_reader_setup(&serial, buffer, 36, levels, 1, 0);
+    assert_int_equal(cosc_reader_start_bundle(&serial, NULL), 16);
+    assert_int_equal(cosc_reader_peek_bundle(&serial, NULL, NULL), 20);
+    assert_int_equal(cosc_reader_start_bundle(&serial, NULL), COSC_ELEVELMAX);
+    assert_int_equal(cosc_serial_get_size(&serial), 16);
+
+    cosc_reader_setup(&serial, buffer, 36, levels, 2, 0);
+    check_bundle_header(&serial, tag, 0);
+    check_bundle_header(&serial, tag, 16);
+    assert_int_equal(cosc_reader_end_bundle(&serial), 0);
+    assert_int_equal(cosc_reader_end_bundle(&serial), 0);
+
+    // The inner size prefix claims four bytes beyond the enclosing bundle.
+    assert_int_equal(cosc_write_int32(buffer + 16, 4, 20), 4);
+    cosc_reader_setup(&serial, buffer, 36, levels, 2, 0);
+    assert_int_equal(cosc_reader_start_bundle(&serial, NULL), 16);
+    assert_int_equal(cosc_reader_peek_bundle(&serial, NULL, NULL), COSC_EOVERRUN);
+    assert_int_equal(cosc_reader_start_bundle(&serial, NULL), COSC_EOVERRUN);
+    assert_int_equal(cosc_serial_get_size(&serial), 16);
+}
+#endif
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -607,6 +764,11 @@ int main(void)
         cmocka_unit_test_setup(test_float32_null, func_setup),
         cmocka_unit_test_setup(test_float32_overrun, func_setup),
         cmocka_unit_test_setup(test_char, func_setup),
+#if !defined(COSC_NOWRITER) && !defined(COSC_NOREADER)
+        cmocka_unit_test_setup(test_char_serial, func_setup),
+        cmocka_unit_test_setup(test_nested_bundles, func_setup),
+        cmocka_unit_test_setup(test_nested_bundle_limits, func_setup),
+#endif
         cmocka_unit_test_setup(test_char_null, func_setup),
         cmocka_unit_test_setup(test_char_overrun, func_setup),
         cmocka_unit_test_setup(test_midi, func_setup),

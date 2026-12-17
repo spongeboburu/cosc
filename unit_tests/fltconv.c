@@ -66,7 +66,7 @@ static struct cosc_64bits float64_bits(cosc_float64 value)
 #endif
 }
 
-static void test_float64_to_float32_subnormal(void **state)
+static void test_float64_to_float32_bits(void **state)
 {
     static const struct {
         cosc_uint32 hi;
@@ -84,6 +84,19 @@ static void test_float64_to_float32_subnormal(void **state)
         /* The same cases with the sign bit set. */
         {0xb8000000, 0x00000000, 0x80400000},
         {0xb6a00000, 0x00000000, 0x80000001},
+        /* Largest finite float32. */
+        {0x47efffff, 0xe0000000, 0x7f7fffff},
+#if defined(COSC_NOFLOAT32) || defined(COSC_NOFLOAT64)
+        /* Just below and exactly at the round-to-nearest overflow threshold. */
+        {0x47efffff, 0xefffffff, 0x7f7fffff},
+        {0x47efffff, 0xf0000000, 0x7f800000},
+        {0xc7efffff, 0xf0000000, 0xff800000},
+        /* 1.5 * 2^128, +/-2^129 and the largest finite float64. */
+        {0x47f80000, 0x00000000, 0x7f800000},
+        {0x48000000, 0x00000000, 0x7f800000},
+        {0xc8000000, 0x00000000, 0xff800000},
+        {0x7fefffff, 0xffffffff, 0x7f800000},
+#endif
     };
 
     (void)state;
@@ -260,7 +273,7 @@ int main(void)
         cmocka_unit_test(test_float64_to_float32_static),
         cmocka_unit_test(test_float64_to_float32_range_big),
         cmocka_unit_test(test_float64_to_float32_range_small),
-        cmocka_unit_test(test_float64_to_float32_subnormal),
+        cmocka_unit_test(test_float64_to_float32_bits),
         cmocka_unit_test(test_float32_to_float64_bits),
         cmocka_unit_test(test_float32_to_float64_static),
         cmocka_unit_test(test_float32_to_float64_range_big),

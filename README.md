@@ -26,7 +26,7 @@ perhaps <https://liblo.sourceforge.net/> is a better choice.
 - Address and typetag validation.
 - Address and typetag pattern matching.
 - Timetag conversions.
-- Higher level writer/reader APIs with nesting.
+- Higher level writer/reader APIs for nested bundles, messages and blobs.
 - Handle 64-bit values on systems without 64-bit types.
 - Handle floating point values on systems without floating point types.
 - No dynamic allocations.
@@ -54,9 +54,10 @@ the end of the message.
 
 Example uses of arrays in a typetag:
 
-- ",[fff]"      -- Message is an array of vector3f.
-- ",ifsb[fff]"  -- Message ends with an array of vector3f.
-- ",ifsb[fff]i" -- Invalid.
+- `,[fff]`      -- Message is an array of vector3f.
+- `,ifsb[fff]`  -- Message ends with an array of vector3f.
+- `,ifsb[fff]i` -- Invalid.
+- `,[i][f]`     -- Invalid.
 
 This should be good enough. NOTE that for maximum compatibility with
 other OSC endpoints you should make sure they have support for arrays.
@@ -64,6 +65,23 @@ other OSC endpoints you should make sure they have support for arrays.
 Array support can be removed at compile time by defining COSC_NOARRAY which
 may provide a modest performance boost if arrays are not required.
 
+
+## Pattern matching
+
+Address wildcards stay within one slash-separated component. For example,
+`/voice/[0-9]/*` matches `/voice/3/gain` but skips `/voice/3/filter/gain`.
+Use `[!0-9]` to match one non-digit, `?` for one byte and `{gain,pan}`
+for literal alternatives. Ranges are inclusive. Matching operates on bytes.
+
+Typetag patterns support the same sets, ranges and alternatives. A leading
+comma in the pattern is optional. For example, `B[!sS]` matches `,Ti` and
+`,Ff`. The extension `#` matches a digit in addresses or a numeric type
+in typetags.
+
+The matcher uses two fixed bitsets without recursion or heap allocation.
+At the default limit of 1024 pattern bytes the bitsets occupy 264 bytes
+in total. For a pattern of length m and an input of length n, worst-case
+matching time is O(m × n + m + n), including validation.
 
 ## Building
 
@@ -126,6 +144,9 @@ Defined at compile and first include time:
 - `COSC_NOFLOAT32` to typedef `cosc_float32` as cosc_uint32.
 - `COSC_NOFLOAT64` to typedef `cosc_float64` as cosc_64bits.
 - `COSC_NOPATTERN` to remove the pattern validation and matching functions.
+- `COSC_PATTERN_MAX` to set the maximum pattern length in bytes (default
+  1024), including any leading comma and excluding the null terminator.
+  Longer patterns fail validation and never match. The input may be longer.
 - `COSC_NOSWAP` for no endian swapping.
 - `COSC_NOARRAY` to remove the support for arrays.
 - `COSC_NODUMP` to remove the dump functions.
@@ -212,9 +233,13 @@ Write and read full message using a struct:
     );
 ```
 
-We could put a bundle ahead of it. This is the simple way of writing
-and reading OSC data, but there's a convenience API if you want to
-do more advanced nesting of messages in bundles etc.
+The serial API lets a bundle contain messages and other bundles. Each
+open bundle, message or blob uses one entry in the supplied levels array.
+Every bundle element has a four-byte size prefix. `COSC_SERIAL_PSIZE`
+controls whether top-level packets also have a prefix.
+
+Use `cosc_reader_peek_bundle()` to check for a bundle without advancing
+the reader or opening another level.
 
 ```c
     #include "cosc.h"

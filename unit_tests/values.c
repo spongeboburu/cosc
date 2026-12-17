@@ -49,6 +49,35 @@ static int func_setup(void **state)
     return 0;
 }
 
+static void test_values_size_limit(void **state)
+{
+    union cosc_value values[] = {{.b = {NULL, COSC_SIZE_MAX - 8}}, {.i = 1}};
+    cosc_int32 count = 0;
+    assert_int_equal(cosc_write_values(NULL, 0, ",bi", 3, values, 2, &count),
+                     COSC_SIZE_MAX);
+    assert_int_equal(count, 2);
+    values[0].b.size = COSC_SIZE_MAX - 4;
+    assert_int_equal(cosc_write_values(NULL, 0, ",bi", 3, values, 2, &count),
+                     COSC_ESIZEMAX);
+    assert_int_equal(count, 1);
+}
+
+static void test_nonterminal_array(void **state)
+{
+    const char *types[] = {",[i]f", "[i][f]", ",[]T"};
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+    {
+        assert_int_equal(cosc_write_values(NULL, 0, types[i], 1024, NULL, 2, NULL),
+                         COSC_ETYPE);
+        assert_int_equal(cosc_read_values(buffer, 8, types[i], 1024, NULL, 1, NULL, true),
+                         COSC_ETYPE);
+    }
+#ifndef COSC_NOARRAY
+    assert_int_equal(cosc_write_values(NULL, 0, ",[i]f", 4, NULL, 2, NULL), 8);
+    assert_int_equal(cosc_read_values(buffer, 8, ",[i]f", 4, NULL, 2, NULL, false), 8);
+#endif
+}
+
 static void test_without_array(void **state)
 {
     cosc_int32 ret;
@@ -171,6 +200,8 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup(test_without_array, func_setup),
+        cmocka_unit_test_setup(test_values_size_limit, func_setup),
+        cmocka_unit_test_setup(test_nonterminal_array, func_setup),
 #ifndef COSC_NOARRAY
         cmocka_unit_test_setup(test_with_array, func_setup),
         cmocka_unit_test_setup(test_with_array_unfinished, func_setup),
