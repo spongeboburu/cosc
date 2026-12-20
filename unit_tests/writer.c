@@ -304,6 +304,86 @@ static void test_message_unfinished_array(void **state)
 }
 #endif
 
+static void test_value_type_checks(void **state)
+{
+    union cosc_value value = {.i = 5};
+    cosc_writer_setup(&writer, buffer, sizeof(buffer), levels, level_max, 0);
+    // The typetag needs its leading comma.
+    assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, "i", 1), COSC_ETYPE);
+    assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, NULL, 0), COSC_ETYPE);
+    assert_int_equal(cosc_serial_get_size(&writer), 0);
+    assert_int_equal(cosc_serial_get_level(&writer), -1);
+    assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, ",i", 2), 8);
+    // A type above 255 is not narrowed to 'i'.
+    assert_int_equal(cosc_writer_value(&writer, 'i' + 256, &value), COSC_ETYPE);
+#ifdef COSC_NOARRAY
+    assert_int_equal(cosc_writer_value(&writer, '[', NULL), COSC_ETYPE);
+    assert_int_equal(cosc_writer_value(&writer, ']', NULL), COSC_ETYPE);
+#else
+    assert_int_equal(cosc_writer_value(&writer, '[', NULL), COSC_EMSGTYPE);
+    assert_int_equal(cosc_writer_value(&writer, ']', NULL), COSC_EMSGTYPE);
+#endif
+    assert_int_equal(cosc_serial_get_size(&writer), 8);
+    assert_int_equal(cosc_writer_value(&writer, 'i', &value), 4);
+    assert_int_equal(cosc_writer_end_message(&writer), 0);
+    assert_int_equal(cosc_serial_get_size(&writer), 12);
+}
+
+#ifndef COSC_NOARRAY
+static void test_value_array_delimiters(void **state)
+{
+    union cosc_value value = {.i = 5};
+    union cosc_value read[3];
+    cosc_int32 count;
+    cosc_writer_setup(&writer, buffer, sizeof(buffer), levels, level_max, 0);
+    assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, ",[i]", 4), 12);
+    assert_int_equal(cosc_writer_value(&writer, ']', NULL), COSC_EMSGTYPE);
+    for (int i = 0; i < 2; i++)
+    {
+        assert_int_equal(cosc_serial_get_msgtype(&writer), '[');
+        assert_int_equal(cosc_writer_value(&writer, '[', NULL), 0);
+        assert_int_equal(cosc_serial_get_msgtype(&writer), 'i');
+        assert_int_equal(cosc_writer_value(&writer, 'i', &value), 4);
+        assert_int_equal(cosc_serial_get_msgtype(&writer), ']');
+        if (i == 0)
+            assert_int_equal(cosc_writer_repeat(&writer), 0);
+    }
+    // ']' ends the array.
+    assert_int_equal(cosc_writer_value(&writer, ']', NULL), 0);
+    assert_int_equal(cosc_serial_get_msgtype(&writer), 0);
+    assert_int_equal(cosc_writer_end_message(&writer), 0);
+    assert_int_equal(cosc_serial_get_size(&writer), 20);
+    assert_int_equal(cosc_read_values(buffer + 12, 8, ",[i]", 4, read, 3, &count, 0), 8);
+    assert_int_equal(count, 2);
+    assert_int_equal(read[0].i, 5);
+    assert_int_equal(read[1].i, 5);
+}
+#endif
+
+static void test_level_accessors(void **state)
+{
+    cosc_uint64 timetag = COSC_INT64_INIT_ZERO;
+    cosc_writer_setup(&writer, buffer, 64, levels, level_max, 0);
+    assert_int_equal(cosc_serial_get_level(&writer), -1);
+    assert_int_equal(cosc_serial_get_available(&writer), 64);
+    assert_int_equal(cosc_writer_start_bundle(&writer, timetag), 16);
+    assert_int_equal(cosc_serial_get_level(&writer), 0);
+    assert_int_equal(cosc_serial_get_available(&writer), 48);
+    // Inside the bundle the message gets a four-byte prefix.
+    assert_int_equal(cosc_writer_start_message(&writer, "/a", 2, ",", 1), 12);
+    assert_int_equal(cosc_serial_get_level(&writer), 1);
+    assert_int_equal(cosc_serial_get_available(&writer), 36);
+    assert_int_equal(cosc_writer_end_message(&writer), 0);
+    assert_int_equal(cosc_serial_get_level(&writer), 0);
+    assert_int_equal(cosc_serial_get_available(&writer), 36);
+    assert_int_equal(cosc_writer_end_bundle(&writer), 0);
+    assert_int_equal(cosc_serial_get_level(&writer), -1);
+    assert_int_equal(cosc_serial_get_available(&writer), 36);
+    cosc_serial_reset(&writer);
+    assert_int_equal(cosc_serial_get_level(&writer), -1);
+    assert_int_equal(cosc_serial_get_available(&writer), 64);
+}
+
 static void test_blob_exact_fit(void **state)
 {
     unsigned char packet[16];
@@ -374,9 +454,12 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_blob_exact_fit, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_blob_insufficient_padding, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_blob_unfinished, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_value_type_checks, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_level_accessors, func_setup, func_teardown),
 #ifndef COSC_NOARRAY
         cmocka_unit_test_setup_teardown(test_message_array, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_message_unfinished_array, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_value_array_delimiters, func_setup, func_teardown),
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

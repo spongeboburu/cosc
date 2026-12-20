@@ -64,7 +64,7 @@ static void test_values_size_limit(void **state)
 
 static void test_nonterminal_array(void **state)
 {
-    const char *types[] = {",[i]f", "[i][f]", ",[]T"};
+    const char *types[] = {",[i]f", ",[i][f]", ",[]T"};
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
     {
         assert_int_equal(cosc_write_values(NULL, 0, types[i], 1024, NULL, 2, NULL),
@@ -90,7 +90,44 @@ static void test_payload_free_tags(void **state)
     assert_int_equal(values[0].i, 0);
     assert_int_equal(values[1].i, 9);
     assert_int_equal(cosc_read_value(buffer, 0, 'T', &values[1]), 0);
-    assert_int_equal(values[1].i, 0);
+    assert_int_equal(values[1].i, 9);
+}
+
+static void test_type_range(void **state)
+{
+    union cosc_value value = {.i = 7};
+    // A type above 255 is not narrowed to 'i'.
+    assert_int_equal(cosc_write_value(buffer, 4, 'i' + 256, &value), COSC_ETYPE);
+    assert_int_equal(cosc_write_value(NULL, 0, 'i' + 256, &value), COSC_ETYPE);
+    assert_int_equal(cosc_read_value(buffer, 4, 'i' + 256, &value), COSC_ETYPE);
+    assert_int_equal(value.i, 7);
+#if !defined(COSC_NOSTDLIB) && !defined(COSC_NODUMP)
+    char output[16] = "x";
+    assert_int_equal(cosc_value_dump(output, sizeof(output), 'i' + 256, &value), 0);
+    assert_string_equal(output, "");
+#endif
+}
+
+static void test_values_require_comma(void **state)
+{
+    union cosc_value values[1] = {{.i = 7}};
+    cosc_int32 count = -1;
+    assert_int_equal(cosc_write_values(buffer, sizeof(buffer), "i", 1, values, 1, &count), COSC_ETYPE);
+    assert_int_equal(count, 0);
+    count = -1;
+    assert_int_equal(cosc_write_values(NULL, 0, NULL, 0, NULL, 0, &count), COSC_ETYPE);
+    assert_int_equal(count, 0);
+    count = -1;
+    assert_int_equal(cosc_read_values(buffer, sizeof(buffer), "i", 1, values, 1, &count, false), COSC_ETYPE);
+    assert_int_equal(count, 0);
+    count = -1;
+    assert_int_equal(cosc_read_values(buffer, sizeof(buffer), "", 1024, values, 1, &count, false), COSC_ETYPE);
+    assert_int_equal(count, 0);
+    assert_int_equal(values[0].i, 7);
+    // A comma alone is a typetag without types.
+    count = -1;
+    assert_int_equal(cosc_write_values(NULL, 0, ",", 1, NULL, 0, &count), 0);
+    assert_int_equal(count, 0);
 }
 
 static void test_without_array(void **state)
@@ -218,6 +255,8 @@ int main(void)
         cmocka_unit_test_setup(test_payload_free_tags, func_setup),
         cmocka_unit_test_setup(test_values_size_limit, func_setup),
         cmocka_unit_test_setup(test_nonterminal_array, func_setup),
+        cmocka_unit_test_setup(test_type_range, func_setup),
+        cmocka_unit_test_setup(test_values_require_comma, func_setup),
 #ifndef COSC_NOARRAY
         cmocka_unit_test_setup(test_with_array, func_setup),
         cmocka_unit_test_setup(test_with_array_unfinished, func_setup),

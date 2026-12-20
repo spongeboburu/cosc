@@ -134,8 +134,9 @@ static void test_message_size_limit(void **state)
     // The signature and blob length take 12 bytes, plus 4 with a prefix.
     assert_int_equal(cosc_write_message(NULL, 0, &message, 0, &count), COSC_SIZE_MAX);
     assert_int_equal(count, 1);
+    // The blob was sized before the prefix pushed the total over the limit.
     assert_int_equal(cosc_write_message(NULL, 0, &message, -1, &count), COSC_ESIZEMAX);
-    assert_int_equal(count, 0);
+    assert_int_equal(count, 1);
     value.b.size = COSC_SIZE_MAX - 16;
     assert_int_equal(cosc_write_message(NULL, 0, &message, -1, NULL), COSC_SIZE_MAX);
     value.b.size = COSC_SIZE_MAX - 8;
@@ -157,14 +158,19 @@ static void test_message_error_count(void **state)
     cosc_int32 count = -1;
     // Only the first integer fits.
     assert_int_equal(cosc_write_message(buffer, 12, &message, 0, &count), COSC_EOVERRUN);
-    assert_int_equal(count, 0);
+    assert_int_equal(count, 1);
     count = -1;
     assert_int_equal(cosc_read_message(buffer, 12, NULL, NULL, &count, false), COSC_EOVERRUN);
     assert_int_equal(count, 1);
 
-    // The requested prefix fits the signature but not both values.
+    // The requested prefix covers the signature but not both values.
+    // Both values were written before the mismatch was detected.
     count = -1;
     assert_int_equal(cosc_write_message(buffer, 20, &message, 12, &count), COSC_EPSIZE);
+    assert_int_equal(count, 2);
+    // The signature does not fit, so no values were written.
+    count = -1;
+    assert_int_equal(cosc_write_message(buffer, 4, &message, 0, &count), COSC_EOVERRUN);
     assert_int_equal(count, 0);
 }
 
@@ -214,10 +220,11 @@ static void test_message_prefix_error_count(void **state)
     assert_int_equal(cosc_write_message(buffer, 124, &WRITE_MESSAGE, 120, &count), 124);
     assert_int_equal(cosc_read_int32(buffer, 4, &psize), 4);
     assert_int_equal(psize, 120);
+    // A mismatched prefix is detected after all values were written or sized.
     assert_int_equal(cosc_write_message(NULL, 0, &WRITE_MESSAGE, 124, &count), COSC_EPSIZE);
-    assert_int_equal(count, 0);
+    assert_int_equal(count, 11);
     assert_int_equal(cosc_write_message(buffer, 128, &WRITE_MESSAGE, 124, &count), COSC_EPSIZE);
-    assert_int_equal(count, 0);
+    assert_int_equal(count, 11);
     assert_int_equal(cosc_write_message(buffer, 12, NULL, 16, &count), COSC_EPSIZE);
     count = -1;
     assert_int_equal(cosc_read_message(buffer, 4, NULL, &psize, &count, false), COSC_EOVERRUN);
@@ -266,6 +273,8 @@ static void test_size_prefix_error_codes(void **state)
 
     const cosc_int32 sizes[] = {too_big, 24, 17, -1};
     const cosc_int32 errors[] = {COSC_ESIZEMAX, COSC_EOVERRUN, COSC_EPSIZE, COSC_EPSIZE};
+    // A valid prefix in front of a message identifies it as not a bundle.
+    const cosc_int32 bundle_errors[] = {COSC_ESIZEMAX, COSC_ETYPE, COSC_EPSIZE, COSC_EPSIZE};
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
     {
         assert_int_equal(cosc_write_int32(buffer, 4, sizes[i]), 4);
@@ -273,8 +282,8 @@ static void test_size_prefix_error_codes(void **state)
         assert_int_equal(cosc_reader_start_message(&reader, NULL, NULL, NULL, NULL), errors[i]);
         assert_int_equal(cosc_reader_message(&reader, NULL, &count, false), errors[i]);
         assert_int_equal(count, 0);
-        assert_int_equal(cosc_reader_start_bundle(&reader, NULL), errors[i]);
-        assert_int_equal(cosc_reader_peek_bundle(&reader, NULL, NULL), errors[i]);
+        assert_int_equal(cosc_reader_start_bundle(&reader, NULL), bundle_errors[i]);
+        assert_int_equal(cosc_reader_peek_bundle(&reader, NULL, NULL), bundle_errors[i]);
         assert_int_equal(cosc_serial_get_size(&reader), 0);
     }
 
@@ -339,8 +348,11 @@ static void test_dumps_are_bounded(void **state)
     char output[128];
     char text[] = {'a', 'b', 'c', 'X'};
     union cosc_value value = {.s = {text, 3}};
+    // Neither the address nor the typetag is terminated.
+    char signature[] = {'/', 'a', ',', 'i', 'X'};
+    union cosc_value number = {.i = 7};
     struct cosc_message message = {
-        text, 2, text + 2, 2, {.read = NULL}, 1
+        signature, 2, signature + 2, 2, {.read = &number}, 1
     };
 
     assert_int_equal(cosc_value_dump(output, sizeof(output), 's', &value), 5);
@@ -349,15 +361,21 @@ static void test_dumps_are_bounded(void **state)
     value.b.size = 2;
     assert_int_equal(cosc_value_dump(output, sizeof(output), 'b', &value), 10);
     assert_string_equal(output, "(2){00 00}");
-    assert_int_equal(cosc_message_dump(output, sizeof(output), &message, 1), 21);
-    assert_string_equal(output, "<\"ab\" \"cX\" (1)[NULL]>");
+    assert_int_equal(cosc_message_dump(output, sizeof(output), &message, 1), 18);
+    assert_string_equal(output, "<\"/a\" \",i\" (1)[7]>");
+    // A typetag without the leading comma gives an empty dump.
+    message.typetag = text + 2;
+    assert_int_equal(cosc_message_dump(output, sizeof(output), &message, 1), 0);
+    assert_string_equal(output, "");
 
     const union cosc_value source = {.i = 42};
     struct cosc_message original = {"/x", 2, ",i", 2, {.write = &source}, 1};
     union cosc_value dest;
     struct cosc_message decoded = {NULL, 0, NULL, 0, {.read = &dest}, 1};
-    cosc_message_dump(output, sizeof(output), &decoded, 0);
-    assert_string_equal(output, "<\"\" \"\" (0)[]>");
+    // So does an empty typetag.
+    memcpy(output, "x", 2);
+    assert_int_equal(cosc_message_dump(output, sizeof(output), &decoded, 0), 0);
+    assert_string_equal(output, "");
     union cosc_value empty = {.s = {NULL, 0}};
     assert_int_equal(cosc_value_dump(output, sizeof(output), 's', &empty), 2);
     assert_string_equal(output, "\"\"");

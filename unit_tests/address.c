@@ -90,6 +90,30 @@ static void test_address_pattern_validate(void **state)
     assert_int_equal(invalid, 3);
     assert_false(cosc_pattern_match("/a", 2, "/[a]", 3));
     assert_false(cosc_pattern_match("/a", 2, "/{a,b}", 5));
+
+    // A negated set needs a member and a range must not be reversed.
+    // The index is that of the '!' or of the range's first byte.
+    assert_false(cosc_pattern_validate("/[!]", 4, &invalid));
+    assert_int_equal(invalid, 2);
+    assert_false(cosc_pattern_validate("/[a--]", 6, &invalid));
+    assert_int_equal(invalid, 2);
+    assert_false(cosc_pattern_validate("/[z-a]", 6, &invalid));
+    assert_int_equal(invalid, 2);
+    assert_false(cosc_pattern_validate("/x[!b-ab]", 9, &invalid));
+    assert_int_equal(invalid, 4);
+    assert_false(cosc_pattern_match("/-", 2, "/[a--]", 6));
+    assert_false(cosc_pattern_match("/a", 2, "/[!]", 4));
+    assert_false(cosc_pattern_match("/a", 2, "/[z-a]", 6));
+
+    // Equal endpoints and a range that ends at '-' are valid.
+    assert_true(cosc_pattern_validate("/[a-a]", 6, &invalid));
+    assert_int_equal(invalid, -1);
+    assert_true(cosc_pattern_match("/a", 2, "/[a-a]", 6));
+    assert_true(cosc_pattern_validate("/[+--]", 6, NULL));
+    assert_true(cosc_pattern_match("/,", 2, "/[+--]", 6));
+    assert_true(cosc_pattern_validate("/[!-]", 5, NULL));
+    assert_true(cosc_pattern_match("/a", 2, "/[!-]", 5));
+    assert_false(cosc_pattern_match("/-", 2, "/[!-]", 5));
 }
 
 static void test_address_match_literal_B(void **state)

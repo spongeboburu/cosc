@@ -326,7 +326,7 @@ static cosc_int32 cosc_type_is_valid(
     return 0;
 }
 
-static cosc_int32 cosc_type_is_payload(char type)
+static cosc_int32 cosc_type_is_payload(cosc_int32 type)
 {
     switch (type)
     {
@@ -513,6 +513,14 @@ cosc_int32 cosc_typetag_char_validate(
     return cosc_type_is_valid(c, 0);
 }
 
+static cosc_int32 cosc_typetag_has_prefix(
+    const char *typetag,
+    cosc_int32 typetag_n
+)
+{
+    return typetag_n > 0 && *typetag == ',';
+}
+
 cosc_int32 cosc_typetag_validate(
     const char *typetag,
     cosc_int32 typetag_n,
@@ -520,13 +528,7 @@ cosc_int32 cosc_typetag_validate(
 )
 {
     cosc_int32 len = 0;
-    if (typetag_n <= 0 || *typetag == 0)
-    {
-        if (invalid)
-            *invalid = -1;
-        return 0;
-    }
-    if (*typetag != ',')
+    if (!cosc_typetag_has_prefix(typetag, typetag_n))
     {
         if (invalid)
             *invalid = 0;
@@ -605,7 +607,13 @@ cosc_int32 cosc_typetag_payload(
     cosc_int32 *array_members
 )
 {
-    cosc_int32 len = 0;
+    if (!cosc_typetag_has_prefix(typetag, typetag_n))
+    {
+        if (s && s_n > 0) s[0] = 0;
+        if (array_members) *array_members = 0;
+        return COSC_ETYPE;
+    }
+    cosc_int32 len = 1;
     cosc_int32 payloads = 0;
     cosc_int32 array_count = 0;
 #ifndef COSC_NOARRAY
@@ -647,6 +655,35 @@ cosc_int32 cosc_pattern_char_validate(
     return cosc_type_is_valid(c, 1);
 }
 
+// Check the contents of a [] set, parsed as in cosc_pattern_set_matches().
+// Returns the index of the first invalid byte or -1 if the set is valid.
+// A negation without members ("[!]") and a range whose first byte is
+// greater than its last ("[z-a]") are invalid.
+static cosc_int32 cosc_pattern_set_invalid(
+    const unsigned char *set,
+    cosc_int32 length
+)
+{
+    cosc_int32 i = 0;
+    if (length > 0 && set[0] == '!')
+    {
+        if (length == 1)
+            return 0;
+        i = 1;
+    }
+    while (i < length)
+    {
+        cosc_int32 first = i++;
+        if (i + 1 < length && set[i] == '-')
+        {
+            if (set[first] > set[i + 1])
+                return first;
+            i += 2;
+        }
+    }
+    return -1;
+}
+
 static cosc_int32 cosc_pattern_length(
     const char *s,
     cosc_int32 s_n,
@@ -654,6 +691,7 @@ static cosc_int32 cosc_pattern_length(
 )
 {
     cosc_int32 len = 0;
+    cosc_int32 set_start = 0;
     char closer = 0;
     while (len < s_n && s[len] != 0)
     {
@@ -664,11 +702,22 @@ static cosc_int32 cosc_pattern_length(
             if (closer)
                 break;
             closer = s[len] == '[' ? ']' : '}';
+            set_start = len + 1;
         }
         else if (s[len] == ']' || s[len] == '}')
         {
             if (s[len] != closer)
                 break;
+            if (closer == ']')
+            {
+                cosc_int32 bad = cosc_pattern_set_invalid(
+                    (const unsigned char *)s + set_start, len - set_start);
+                if (bad >= 0)
+                {
+                    if (invalid) *invalid = set_start + bad;
+                    return -1;
+                }
+            }
             closer = 0;
         }
         else if (closer && s[len] == '/')
@@ -815,7 +864,7 @@ cosc_int32 cosc_pattern_match(
     cosc_int32 length = cosc_pattern_length(pattern, pattern_n, 0);
     if (length < 0)
         return 0;
-    cosc_int32 is_typetag = s_n > 0 && *s == ',';
+    cosc_int32 is_typetag = cosc_typetag_has_prefix(s, s_n);
     cosc_int32 offset = is_typetag;
     if (is_typetag && length && *pattern == ',')
     {
@@ -1377,26 +1426,19 @@ cosc_int32 cosc_read_string(
     cosc_int32 len = 0, pad;
     if (size < 4)
         return COSC_EOVERRUN;
-    if (value && value_n > 0)
-    {
-        while (len < size && ((const char *)buffer)[len] != 0)
-        {
-            if (len < value_n)
-                value[len] = ((const char *)buffer)[len];
-            len++;
-        }
-        value[len < value_n ? len : value_n - 1] = 0;
-    }
-    else
-    {
-        while (len < size && ((const char *)buffer)[len] != 0)
-            len++;
-    }
+    while (len < size && ((const char *)buffer)[len] != 0)
+        len++;
     pad = COSC_PADMUST(len);
     if (len > COSC_SIZE_MAX - pad)
         return COSC_ESIZEMAX;
     if (len + pad > size)
         return COSC_EOVERRUN;
+    if (value && value_n > 0)
+    {
+        cosc_int32 copy = len < value_n ? len : value_n - 1;
+        cosc_memcpy(value, buffer, copy);
+        value[copy] = 0;
+    }
     if (length)
         *length = len;
     return len + pad;
@@ -1572,18 +1614,37 @@ cosc_int32 cosc_read_bundle(
     cosc_int32 *psize
 )
 {
-    cosc_int32 req = psize ? 20 : 16;
-    if (size < req)
-        return COSC_EOVERRUN;
+    cosc_int32 req = 16;
+    cosc_int32 limit = size;
     if (psize)
     {
-        cosc_int32 ret = cosc_read_packet_size(buffer, size, 16, psize);
-        if (ret < 0)
-            return ret;
+        if (size < 4)
+        {
+            *psize = 0;
+            return COSC_EOVERRUN;
+        }
+        *psize = cosc_load_int32(buffer);
+        if (*psize > COSC_SIZE_MAX - 4)
+            return COSC_ESIZEMAX;
+        if (*psize < 0 || COSC_PAD(*psize))
+            return COSC_EPSIZE;
+        limit = *psize < size - 4 ? *psize : size - 4;
         buffer = (const char *)buffer + 4;
+        req += 4;
     }
-    if (cosc_memcmp(buffer, "#bundle", 8) != 0)
+    // Identify the packet from the bytes present before applying the
+    // bundle size checks, so a message always reports COSC_ETYPE.
+    if (limit > 0 && cosc_memcmp(buffer, "#bundle", limit < 8 ? limit : 8) != 0)
         return COSC_ETYPE;
+    if (psize)
+    {
+        if (*psize < 16)
+            return COSC_EPSIZE;
+        if (*psize > size - 4)
+            return COSC_EOVERRUN;
+    }
+    else if (size < 16)
+        return COSC_EOVERRUN;
     if (timetag)
         *timetag = cosc_load_uint64((const unsigned char *)buffer + 8);
     return req;
@@ -1607,6 +1668,8 @@ cosc_int32 cosc_write_signature(
         if (psize < 8 || COSC_PAD(psize))
             return COSC_EPSIZE;
     }
+    if (!cosc_typetag_has_prefix(typetag, typetag_n))
+        return COSC_ETYPE;
     if (buffer && psize != 0 && size < 4)
         return COSC_EOVERRUN;
     if (psize != 0)
@@ -1658,7 +1721,7 @@ cosc_int32 cosc_read_signature(
     if (size < 8)
     {
         if (psize)
-            *psize = 0;
+            *psize = size < 4 ? 0 : cosc_load_int32(buffer);
         return COSC_EOVERRUN;
     }
     if (psize)
@@ -1669,25 +1732,35 @@ cosc_int32 cosc_read_signature(
         req += 4;
         available = *psize + 4;
     }
+    const char *addr = (const char *)buffer + req;
+    cosc_int32 addr_n;
+    sz = cosc_read_string(addr, available - req, 0, 0, &addr_n);
+    if (sz < 0)
+        return sz;
+    req += sz;
+    const char *tt = (const char *)buffer + req;
+    cosc_int32 tt_n;
+    sz = cosc_read_string(tt, available - req, 0, 0, &tt_n);
+    if (sz < 0)
+        return sz;
+    if (!cosc_typetag_has_prefix(tt, tt_n))
+        return COSC_ETYPE;
+    req += sz;
     if (address)
-        *address = (const char *)buffer + req;
-    sz = cosc_read_string((const char *)buffer + req, available - req, 0, 0, address_n);
-    if (sz < 0)
-        return sz;
-    req += sz;
+        *address = addr;
+    if (address_n)
+        *address_n = addr_n;
     if (typetag)
-        *typetag = (const char *)buffer + req;
-    sz = cosc_read_string((const char *)buffer + req, available - req, 0, 0, typetag_n);
-    if (sz < 0)
-        return sz;
-    req += sz;
+        *typetag = tt;
+    if (typetag_n)
+        *typetag_n = tt_n;
     return req;
 }
 
 cosc_int32 cosc_write_value(
     void *buffer,
     cosc_int32 size,
-    char type,
+    cosc_int32 type,
     const union cosc_value *value
 )
 {
@@ -1751,7 +1824,7 @@ cosc_int32 cosc_write_value(
 cosc_int32 cosc_read_value(
     const void *buffer,
     cosc_int32 size,
-    char type,
+    cosc_int32 type,
     union cosc_value *value
 )
 {
@@ -1767,12 +1840,16 @@ cosc_int32 cosc_read_value(
     case 'm': return cosc_read_midi(buffer, size, value ? value->m : 0);
     case 's':
     case 'S':
-        if (value)
         {
-            value->s.s = (const char *)buffer;
-            return cosc_read_string(buffer, size, 0, 0, &value->s.length);
+            cosc_int32 length;
+            cosc_int32 sz = cosc_read_string(buffer, size, 0, 0, &length);
+            if (sz >= 0 && value)
+            {
+                value->s.s = (const char *)buffer;
+                value->s.length = length;
+            }
+            return sz;
         }
-        return cosc_read_string(buffer, size, 0, 0, 0);
     case 'b':
         if (value)
             return cosc_read_blob(buffer, size, 0, 0, &value->b.b, &value->b.size);
@@ -1781,7 +1858,6 @@ cosc_int32 cosc_read_value(
     case 'F':
     case 'N':
     case 'I':
-        if (value) cosc_memset(value, 0, sizeof(*value));
         return 0;
     }
     return COSC_ETYPE;
@@ -1797,18 +1873,16 @@ cosc_int32 cosc_write_values(
     cosc_int32 *value_count
 )
 {
-    cosc_int32 tlen = 0, vlen = 0, req = 0;
+    cosc_int32 tlen = 1, vlen = 0, req = 0;
 #ifndef COSC_NOARRAY
     cosc_int32 array_start = 0;
     cosc_int32 payload = 0;
 #endif
-    if (types_n <= 0 || *types == 0)
+    if (!cosc_typetag_has_prefix(types, types_n))
     {
         if (value_count) *value_count = 0;
-        return 0;
+        return COSC_ETYPE;
     }
-    if (*types == ',')
-        tlen++;
     while (tlen < types_n && types[tlen] != 0)
     {
         cosc_int32 sz;
@@ -1887,20 +1961,18 @@ cosc_int32 cosc_read_values(
     cosc_int32 exit_early
 )
 {
-    cosc_int32 tlen = 0, vlen = 0, req = 0;
+    cosc_int32 tlen = 1, vlen = 0, req = 0;
 #ifndef COSC_NOARRAY
     cosc_int32 array_start = 0;
     cosc_int32 payload = 0;
 #else
     (void)exit_early;
 #endif
-    if (types_n <= 0 || *types == 0)
+    if (!cosc_typetag_has_prefix(types, types_n))
     {
         if (value_count) *value_count = 0;
-        return 0;
+        return COSC_ETYPE;
     }
-    if (*types == ',')
-        tlen++;
     while (tlen < types_n && types[tlen] != 0)
     {
         cosc_int32 sz;
@@ -2018,21 +2090,12 @@ cosc_int32 cosc_write_message(
         value_count
     );
     if (sz < 0)
-    {
-        if (value_count) *value_count = 0;
         return sz;
-    }
     if (sz > COSC_SIZE_MAX - req)
-    {
-        if (value_count) *value_count = 0;
         return COSC_ESIZEMAX;
-    }
     req += sz;
     if (psize > 0 && psize != req - 4)
-    {
-        if (value_count) *value_count = 0;
         return COSC_EPSIZE;
-    }
     if (buffer && psize < 0)
         cosc_write_int32(buffer, 4, req - 4);
     return req;
@@ -2055,10 +2118,12 @@ cosc_int32 cosc_read_message(
 #endif
     if (!message)
         message = &tmp_message;
+    const char *address, *typetag;
+    cosc_int32 address_n, typetag_n;
     sz = cosc_read_signature(
         buffer, size - req,
-        &message->address, &message->address_n,
-        &message->typetag, &message->typetag_n,
+        &address, &address_n,
+        &typetag, &typetag_n,
         psize
     );
     if (sz < 0)
@@ -2071,7 +2136,7 @@ cosc_int32 cosc_read_message(
         if (value_count) *value_count = 0;
         return COSC_ESIZEMAX;
     }
-    if (!cosc_typetag_validate(message->typetag, message->typetag_n, 0))
+    if (!cosc_typetag_validate(typetag, typetag_n, 0))
     {
         if (value_count) *value_count = 0;
         return COSC_ETYPE;
@@ -2082,7 +2147,7 @@ cosc_int32 cosc_read_message(
         size = *psize + 4;
     sz = cosc_read_values(
         buffer, size - req,
-        message->typetag, message->typetag_n,
+        typetag, typetag_n,
         message->values_n > 0 ? message->values.read : 0, message->values_n,
         value_count, exit_early
     );
@@ -2091,6 +2156,10 @@ cosc_int32 cosc_read_message(
     if (sz > COSC_SIZE_MAX - req)
         return COSC_ESIZEMAX;
     req += sz;
+    message->address = address;
+    message->address_n = address_n;
+    message->typetag = typetag;
+    message->typetag_n = typetag_n;
     return psize ? *psize + 4 : req;
 }
 
@@ -2137,7 +2206,7 @@ static cosc_int32 cosc_dump_add(cosc_int32 len, cosc_int32 add)
 cosc_int32 cosc_value_dump(
     char *s,
     cosc_int32 n,
-    char type,
+    cosc_int32 type,
     const union cosc_value *value
 )
 {
@@ -2146,8 +2215,6 @@ cosc_int32 cosc_value_dump(
         s = 0;
         n = 0;
     }
-    if (!value)
-        return cosc_dump_add(0, snprintf(s, n, "NULL"));
     switch (type)
     {
     case 'i': return cosc_dump_add(0, snprintf(s, n, COSC_DUMP_D, COSC_DUMP_INT(value->i)));
@@ -2227,11 +2294,14 @@ cosc_int32 cosc_message_dump(
         s = 0;
         n = 0;
     }
-    if (!message)
-        return cosc_dump_add(0, snprintf(s, n, "NULL"));
     const union cosc_value *values = value_count > 0 ? cosc_message_values(message) : 0;
     cosc_int32 array_members;
     cosc_int32 payloads = cosc_typetag_payload(0, 0, message->typetag, message->typetag_n, &array_members);
+    if (payloads < 0)
+    {
+        if (s) s[0] = 0;
+        return 0;
+    }
     if (value_count > message->values_n)
         value_count = message->values_n;
     if (value_count < 0)
@@ -2266,7 +2336,7 @@ cosc_int32 cosc_message_dump(
         len = cosc_dump_add(len, cosc_value_dump(
             len < n ? s + len : 0, len < n ? n - len : 0,
             message->typetag[tindex],
-            values ? values + i : 0
+            values + i
         ));
         tindex++;
     }
@@ -2337,15 +2407,6 @@ static cosc_int32 cosc_serial_next_msgtype(
         return 0;
     serial->levels[serial->level].ttindex = offset - serial->levels[serial->level].ttstart;
     return buffer[offset];
-}
-
-static cosc_int32 cosc_serial_get_available(
-    const struct cosc_serial *serial
-)
-{
-    if (serial->level < 0)
-        return serial->buffer_size - serial->size;
-    return serial->levels[serial->level].size_max - serial->levels[serial->level].size;
 }
 
 static cosc_int32 cosc_serial_get_offset(
@@ -2524,6 +2585,22 @@ cosc_int32 cosc_serial_get_size(
     if (serial->level < 0)
         return serial->size;
     return serial->levels[serial->level].start + serial->levels[serial->level].size;
+}
+
+cosc_int32 cosc_serial_get_available(
+    const struct cosc_serial *serial
+)
+{
+    if (serial->level < 0)
+        return serial->buffer_size - serial->size;
+    return serial->levels[serial->level].size_max - serial->levels[serial->level].size;
+}
+
+cosc_int32 cosc_serial_get_level(
+    const struct cosc_serial *serial
+)
+{
+    return serial->level;
 }
 
 cosc_int32 cosc_serial_get_msgtype(
@@ -2901,7 +2978,10 @@ cosc_int32 cosc_writer_value(
     case 'c': return cosc_writer_char(serial, value ? value->c : 0);
     case 'r': return cosc_writer_uint32(serial, value ? value->r : 0);
     case 'm': return cosc_writer_midi(serial, value ? value->m : 0);
+#ifndef COSC_NOARRAY
     case '[':
+    case ']':
+#endif
     case 'T':
     case 'F':
     case 'N':
@@ -3021,6 +3101,78 @@ void cosc_reader_setup(
     cosc_serial_setup(serial, 0, buffer, buffer_size, levels, level_max, flags);
 }
 
+#ifndef COSC_NOARRAY
+// Step past the current '['. With no bytes left the array has zero
+// groups, so skip past its ']' instead of entering a group.
+static cosc_int32 cosc_reader_array_start(
+    struct cosc_serial *serial
+)
+{
+    if (cosc_serial_get_msgtype(serial) == '[' && cosc_serial_get_available(serial) <= 0)
+    {
+        cosc_int32 t;
+        while ((t = cosc_serial_next_msgtype(serial)) > 0 && t != ']')
+            ;
+    }
+    cosc_serial_next_msgtype(serial);
+    return 0;
+}
+
+// Step past the current ']'. The array is always last in the typetag, so
+// any bytes left in the message belong to further groups: move back to
+// '[' while bytes remain, otherwise end the array. A group without
+// payload types also ends the array, since repeating it would never
+// consume any bytes.
+static cosc_int32 cosc_reader_array_end(
+    struct cosc_serial *serial
+)
+{
+    if (cosc_serial_get_msgtype(serial) == ']' && cosc_serial_get_available(serial) > 0)
+    {
+        const struct cosc_level *level = &serial->levels[serial->level];
+        cosc_int32 offset = level->ttstart + level->ttindex;
+        while (offset > level->ttstart + 1 && serial->rbuffer[offset] != '[')
+        {
+            offset--;
+            if (cosc_type_is_payload(serial->rbuffer[offset]))
+                return cosc_serial_repeat(serial);
+        }
+    }
+    cosc_serial_next_msgtype(serial);
+    return 0;
+}
+#endif
+
+cosc_int32 cosc_reader_skip_element(
+    struct cosc_serial *serial
+)
+{
+    if (!COSC_SERIAL_ISREADER(serial))
+        return COSC_EINVAL;
+    if (serial->level >= 0
+        && serial->levels[serial->level].type != COSC_LEVEL_TYPE_BUNDLE
+        && serial->levels[serial->level].type != COSC_LEVEL_TYPE_BLOB)
+        return COSC_ELEVELTYPE;
+    if (!COSC_SERIAL_DOPSIZE(serial))
+        return COSC_EPSIZEFLAG;
+
+    cosc_int32 available = cosc_serial_get_available(serial);
+    if (available < 4)
+        return COSC_EOVERRUN;
+    cosc_int32 offset = cosc_serial_get_offset(serial);
+    cosc_int32 psize;
+    cosc_int32 ret = cosc_read_packet_size(serial->rbuffer + offset, available, 0, &psize);
+    if (ret < 0)
+        return ret;
+
+    cosc_int32 sz = psize + 4;
+    if (serial->level >= 0)
+        serial->levels[serial->level].size += sz;
+    else
+        serial->size += sz;
+    return sz;
+}
+
 cosc_int32 cosc_reader_peek_bundle(
     struct cosc_serial *serial,
     cosc_uint64 *timetag,
@@ -3040,8 +3192,6 @@ cosc_int32 cosc_reader_peek_bundle(
     cosc_int32 offset = cosc_serial_get_offset(serial);
     cosc_int32 tmp_psize = 0;
     cosc_int32 sz = cosc_read_bundle(serial->rbuffer + offset, available, timetag, use_psize ? &tmp_psize : 0);
-    if (sz < 0)
-        return sz;
     if (psize)
         *psize = tmp_psize;
     return sz;
@@ -3063,12 +3213,15 @@ cosc_int32 cosc_reader_start_bundle(
     cosc_int32 available = cosc_serial_get_available(serial);
     cosc_int32 offset = cosc_serial_get_offset(serial);
     cosc_int32 psize = 0;
-    cosc_int32 sz = cosc_read_bundle(serial->rbuffer + offset, available, timetag, use_psize ? &psize : 0);
+    cosc_uint64 tag;
+    cosc_int32 sz = cosc_read_bundle(serial->rbuffer + offset, available, &tag, use_psize ? &psize : 0);
     if (sz < 0)
         return sz;
     cosc_int32 level = cosc_serial_start_level(serial, COSC_LEVEL_TYPE_BUNDLE);
     if (level < 0)
         return level;
+    if (timetag)
+        *timetag = tag;
     serial->levels[level].size += sz;
     if (use_psize)
         serial->levels[level].size_max = psize + 4;
@@ -3107,23 +3260,27 @@ cosc_int32 cosc_reader_start_message(
         return allowed;
     cosc_int32 available = cosc_serial_get_available(serial);
     cosc_int32 offset = cosc_serial_get_offset(serial);
-    cosc_int32 psize = 0, types_n;
-    const char *types;
+    cosc_int32 psize = 0, addr_n, types_n;
+    const char *addr, *types;
     cosc_int32 req = cosc_read_signature(
-        serial->rbuffer + offset, available, address, address_n,
+        serial->rbuffer + offset, available, &addr, &addr_n,
         &types, &types_n, use_psize ? &psize : 0
     );
     if (req < 0)
         return req;
     if (!cosc_typetag_validate(types, types_n, 0))
         return COSC_ETYPE;
+    cosc_int32 level = cosc_serial_start_level(serial, COSC_LEVEL_TYPE_MESSAGE);
+    if (level < 0)
+        return level;
+    if (address)
+        *address = addr;
+    if (address_n)
+        *address_n = addr_n;
     if (typetag)
         *typetag = types;
     if (typetag_n)
         *typetag_n = types_n;
-    cosc_int32 level = cosc_serial_start_level(serial, COSC_LEVEL_TYPE_MESSAGE);
-    if (level < 0)
-        return level;
     serial->levels[level].size = req;
     if (use_psize)
         serial->levels[level].size_max = psize + 4;
@@ -3148,32 +3305,12 @@ cosc_int32 cosc_reader_end_message(
     {
         if ((t == '[' || t == ']') && (exit_early || !cosc_serial_get_available(serial)))
             break;
-        cosc_int32 before = serial->levels[serial->level].size;
-        if (t == ']')
-        {
-            cosc_int32 ret = cosc_reader_repeat(serial);
-            if (ret < 0)
-                return ret;
-        }
+        // Skipping ']' repeats the group while bytes remain, see
+        // cosc_reader_array_end().
         cosc_int32 sz = cosc_reader_skip(serial);
         if (sz < 0)
             return sz;
         add += sz;
-        if (t == ']' && serial->levels[serial->level].size == before)
-        {
-            cosc_int32 zero_only = 1;
-            while ((t = cosc_serial_get_msgtype(serial)) > 0 && t != ']')
-            {
-                if (t != 'T' && t != 'F' && t != 'N' && t != 'I')
-                {
-                    zero_only = 0;
-                    break;
-                }
-                cosc_serial_next_msgtype(serial);
-            }
-            if (zero_only && t == ']')
-                cosc_serial_next_msgtype(serial);
-        }
     }
     if (serial->level > 0 || (serial->flags & COSC_SERIAL_PSIZE))
     {
@@ -3399,8 +3536,17 @@ cosc_int32 cosc_reader_value(
     case 'f': return cosc_reader_float32(serial, &value->f);
     case 's':
     case 'S':
-        value->s.s = (const char *)serial->rbuffer + cosc_serial_get_offset(serial);
-        return cosc_reader_string(serial, 0, 0, &value->s.length);
+        {
+            const char *s = (const char *)serial->rbuffer + cosc_serial_get_offset(serial);
+            cosc_int32 length;
+            cosc_int32 sz = cosc_reader_string(serial, 0, 0, &length);
+            if (sz >= 0)
+            {
+                value->s.s = s;
+                value->s.length = length;
+            }
+            return sz;
+        }
     case 'b': return cosc_reader_blob(serial, 0, 0, &value->b.b, &value->b.size);
     case 'h': return cosc_reader_int64(serial, &value->h);
     case 't': return cosc_reader_uint64(serial, &value->t);
@@ -3408,7 +3554,10 @@ cosc_int32 cosc_reader_value(
     case 'c': return cosc_reader_char(serial, &value->c);
     case 'r': return cosc_reader_uint32(serial, &value->r);
     case 'm': return cosc_reader_midi(serial, value->m);
+#ifndef COSC_NOARRAY
     case '[':
+    case ']':
+#endif
     case 'T':
     case 'F':
     case 'N':
@@ -3418,6 +3567,12 @@ cosc_int32 cosc_reader_value(
             if (offset < 0)
                 return offset;
         }
+#ifndef COSC_NOARRAY
+        if (type == ']')
+            return cosc_reader_array_end(serial);
+        if (type == '[')
+            return cosc_reader_array_start(serial);
+#endif
         cosc_serial_next_msgtype(serial);
         return 0;
     }
@@ -3494,11 +3649,10 @@ cosc_int32 cosc_reader_skip(
     if (type <= 0)
         return type;
 #ifndef COSC_NOARRAY
-    if (type == '[' || type == ']')
-    {
-        cosc_serial_next_msgtype(serial);
-        return 0;
-    }
+    if (type == ']')
+        return cosc_reader_array_end(serial);
+    if (type == '[')
+        return cosc_reader_array_start(serial);
 #endif
     return cosc_reader_value(serial, type, 0);
 }

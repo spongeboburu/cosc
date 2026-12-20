@@ -498,6 +498,265 @@ static void test_message_unfinished_noarray(void **state)
     assert_int_equal(cosc_serial_get_size(&reader), 88);
 }
 
+static void test_value_type_checks(void **state)
+{
+    static const unsigned char packet[] = {
+        '/', 'a', 0, 0, ',', 'i', 0, 0, 0, 0, 0, 7,
+    };
+    union cosc_value value = {.i = -1};
+    cosc_reader_setup(&reader, packet, sizeof(packet), levels, level_max, 0);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 8);
+    // A type above 255 is not narrowed to 'i'.
+    assert_int_equal(cosc_reader_value(&reader, 'i' + 256, &value), COSC_ETYPE);
+#ifdef COSC_NOARRAY
+    assert_int_equal(cosc_reader_value(&reader, '[', &value), COSC_ETYPE);
+    assert_int_equal(cosc_reader_value(&reader, ']', &value), COSC_ETYPE);
+#else
+    assert_int_equal(cosc_reader_value(&reader, '[', &value), COSC_EMSGTYPE);
+    assert_int_equal(cosc_reader_value(&reader, ']', &value), COSC_EMSGTYPE);
+#endif
+    assert_int_equal(value.i, -1);
+    assert_int_equal(cosc_serial_get_size(&reader), 8);
+    assert_int_equal(cosc_reader_value(&reader, 'i', &value), 4);
+    assert_int_equal(value.i, 7);
+}
+
+#ifndef COSC_NOARRAY
+static void test_value_array_delimiters(void **state)
+{
+    // Two groups of one integer each.
+    static const unsigned char packet[] = {
+        '/', 'a', 0, 0, ',', '[', 'i', ']', 0, 0, 0, 0,
+        0, 0, 0, 1, 0, 0, 0, 2,
+    };
+    union cosc_value value;
+    cosc_reader_setup(&reader, packet, sizeof(packet), levels, level_max, 0);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 12);
+    assert_int_equal(cosc_reader_value(&reader, ']', NULL), COSC_EMSGTYPE);
+    for (int i = 1; i <= 2; i++)
+    {
+        assert_int_equal(cosc_serial_get_msgtype(&reader), '[');
+        assert_int_equal(cosc_reader_value(&reader, '[', NULL), 0);
+        assert_int_equal(cosc_serial_get_msgtype(&reader), 'i');
+        assert_int_equal(cosc_reader_value(&reader, 'i', &value), 4);
+        assert_int_equal(value.i, i);
+        assert_int_equal(cosc_serial_get_msgtype(&reader), ']');
+        // ']' moves back to '[' while bytes are left, otherwise it ends the array.
+        assert_int_equal(cosc_reader_value(&reader, ']', NULL), 0);
+    }
+    assert_int_equal(cosc_serial_get_msgtype(&reader), 0);
+    assert_int_equal(cosc_reader_end_message(&reader, 0), 0);
+    assert_int_equal(cosc_serial_get_size(&reader), sizeof(packet));
+
+    // With no bytes left, '[' skips the whole array.
+    cosc_reader_setup(&reader, packet, 12, levels, level_max, 0);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 12);
+    assert_int_equal(cosc_reader_value(&reader, '[', NULL), 0);
+    assert_int_equal(cosc_serial_get_msgtype(&reader), 0);
+    assert_int_equal(cosc_reader_end_message(&reader, 0), 0);
+
+    // A group without payload types ends at ']' even with bytes left.
+    static const unsigned char no_payload[] = {
+        '/', 'a', 0, 0, ',', '[', 'T', ']', 0, 0, 0, 0,
+        0, 0, 0, 0,
+    };
+    cosc_reader_setup(&reader, no_payload, sizeof(no_payload), levels, level_max, 0);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 12);
+    assert_int_equal(cosc_reader_value(&reader, '[', NULL), 0);
+    assert_int_equal(cosc_reader_value(&reader, 'T', NULL), 0);
+    assert_int_equal(cosc_reader_value(&reader, ']', NULL), 0);
+    assert_int_equal(cosc_serial_get_msgtype(&reader), 0);
+}
+#endif
+
+static void test_start_message_requires_comma(void **state)
+{
+    static const unsigned char packet[] = {
+        '/', 'a', 0, 0, 'i', 0, 0, 0, 0, 0, 0, 7,
+    };
+    const char *address = NULL, *typetag = NULL;
+    cosc_int32 address_n = -1, typetag_n = -1;
+    cosc_reader_setup(&reader, packet, sizeof(packet), levels, level_max, 0);
+    assert_int_equal(cosc_reader_start_message(&reader, &address, &address_n, &typetag, &typetag_n), COSC_ETYPE);
+    assert_null(address);
+    assert_int_equal(address_n, -1);
+    assert_null(typetag);
+    assert_int_equal(typetag_n, -1);
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
+    assert_int_equal(cosc_serial_get_level(&reader), -1);
+}
+
+static void test_skip_element(void **state)
+{
+    // A message with an unknown type, then a valid empty message.
+    static const unsigned char packets[] = {
+        0, 0, 0, 8, '/', 'a', 0, 0, ',', 'x', 0, 0,
+        0, 0, 0, 8, '/', 'b', 0, 0, ',', 0, 0, 0,
+    };
+    const char *address = NULL;
+    cosc_reader_setup(&reader, packets, sizeof(packets), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), COSC_ETYPE);
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
+    assert_int_equal(cosc_reader_skip_element(&reader), 12);
+    assert_int_equal(cosc_serial_get_size(&reader), 12);
+    assert_int_equal(cosc_reader_start_message(&reader, &address, 0, 0, 0), 12);
+    assert_string_equal(address, "/b");
+    // Only whole elements can be skipped, not message contents.
+    assert_int_equal(cosc_reader_skip_element(&reader), COSC_ELEVELTYPE);
+    assert_int_equal(cosc_reader_end_message(&reader, 0), 0);
+    assert_int_equal(cosc_serial_get_size(&reader), 24);
+    assert_int_equal(cosc_reader_skip_element(&reader), COSC_EOVERRUN);
+    assert_int_equal(cosc_serial_get_size(&reader), 24);
+
+    // A top-level element without the prefix flag has no size to skip by.
+    cosc_reader_setup(&reader, packets, sizeof(packets), levels, level_max, 0);
+    assert_int_equal(cosc_reader_skip_element(&reader), COSC_EPSIZEFLAG);
+
+    // An invalid or truncated element leaves the reader unchanged.
+    static const unsigned char bad_size[] = {0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0};
+    static const unsigned char negative_size[] = {0xff, 0xff, 0xff, 0xfc, 0, 0, 0, 0};
+    static const unsigned char truncated[] = {0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0};
+    cosc_reader_setup(&reader, bad_size, sizeof(bad_size), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_skip_element(&reader), COSC_EPSIZE);
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
+    cosc_reader_setup(&reader, negative_size, sizeof(negative_size), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_skip_element(&reader), COSC_EPSIZE);
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
+    cosc_reader_setup(&reader, truncated, sizeof(truncated), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_skip_element(&reader), COSC_EOVERRUN);
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
+    cosc_reader_setup(&reader, truncated, 3, levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_skip_element(&reader), COSC_EOVERRUN);
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
+
+    // Inside a bundle, elements are skipped up to the bundle's end.
+    static const unsigned char bundle[] = {
+        0, 0, 0, 40, '#', 'b', 'u', 'n', 'd', 'l', 'e', 0,
+        0, 0, 0, 0, 0, 0, 0, 1,
+        0, 0, 0, 8, '/', 'a', 0, 0, ',', 'x', 0, 0,
+        0, 0, 0, 8, '/', 'b', 0, 0, ',', 0, 0, 0,
+    };
+    cosc_reader_setup(&reader, bundle, sizeof(bundle), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_start_bundle(&reader, NULL), 20);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), COSC_ETYPE);
+    assert_int_equal(cosc_reader_skip_element(&reader), 12);
+    assert_int_equal(cosc_reader_skip_element(&reader), 12);
+    assert_int_equal(cosc_serial_get_available(&reader), 0);
+    assert_int_equal(cosc_reader_skip_element(&reader), COSC_EOVERRUN);
+    assert_int_equal(cosc_reader_end_bundle(&reader), 0);
+    assert_int_equal(cosc_serial_get_size(&reader), sizeof(bundle));
+}
+
+static void test_peek_bundle_outputs(void **state)
+{
+    static const unsigned char message[] = {
+        0, 0, 0, 8, '/', 'a', 0, 0, ',', 0, 0, 0,
+    };
+    static const unsigned char two_messages[] = {
+        '/', 'a', 0, 0, ',', 0, 0, 0, '/', 'b', 0, 0, ',', 0, 0, 0,
+    };
+    static const unsigned char bundle[] = {
+        0, 0, 0, 16, '#', 'b', 'u', 'n', 'd', 'l', 'e', 0,
+        0, 0, 0, 0, 0, 0, 0, 1,
+    };
+    cosc_int32 psize;
+    cosc_uint64 timetag, untouched;
+    memset(&untouched, 0xab, sizeof(untouched));
+    memcpy(&timetag, &untouched, sizeof(timetag));
+
+    // A message reports its prefix but not a timetag, and is not consumed.
+    cosc_reader_setup(&reader, message, sizeof(message), levels, level_max, COSC_SERIAL_PSIZE);
+    psize = -1;
+    assert_int_equal(cosc_reader_peek_bundle(&reader, &timetag, &psize), COSC_ETYPE);
+    assert_int_equal(psize, 8);
+    assert_memory_equal(&timetag, &untouched, sizeof(timetag));
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
+
+    // Fewer than four bytes give zero.
+    cosc_reader_setup(&reader, message, 3, levels, level_max, COSC_SERIAL_PSIZE);
+    psize = -1;
+    assert_int_equal(cosc_reader_peek_bundle(&reader, &timetag, &psize), COSC_EOVERRUN);
+    assert_int_equal(psize, 0);
+
+    // An unprefixed packet gives zero.
+    cosc_reader_setup(&reader, message + 4, sizeof(message) - 4, levels, level_max, 0);
+    psize = -1;
+    assert_int_equal(cosc_reader_peek_bundle(&reader, &timetag, &psize), COSC_ETYPE);
+    assert_int_equal(psize, 0);
+    assert_memory_equal(&timetag, &untouched, sizeof(timetag));
+
+    // A bundle succeeds without advancing the reader.
+    cosc_reader_setup(&reader, bundle, sizeof(bundle), levels, level_max, COSC_SERIAL_PSIZE);
+    psize = -1;
+    assert_int_equal(cosc_reader_peek_bundle(&reader, &timetag, &psize), 20);
+    assert_int_equal(psize, 16);
+    assert_memory_not_equal(&timetag, &untouched, sizeof(timetag));
+    assert_int_equal(cosc_serial_get_size(&reader), 0);
+    assert_int_equal(cosc_reader_start_bundle(&reader, NULL), 20);
+
+    // Reader state errors leave the outputs untouched.
+    memcpy(&timetag, &untouched, sizeof(timetag));
+    cosc_reader_setup(&reader, message, sizeof(message), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 12);
+    psize = -1;
+    assert_int_equal(cosc_reader_peek_bundle(&reader, &timetag, &psize), COSC_ELEVELTYPE);
+    assert_int_equal(psize, -1);
+    cosc_reader_setup(&reader, two_messages, sizeof(two_messages), levels, level_max, 0);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 8);
+    assert_int_equal(cosc_reader_end_message(&reader, 0), 0);
+    assert_int_equal(cosc_reader_peek_bundle(&reader, &timetag, &psize), COSC_EPSIZEFLAG);
+    assert_int_equal(psize, -1);
+#ifndef COSC_NOWRITER
+    unsigned char out[8];
+    struct cosc_serial writer;
+    cosc_writer_setup(&writer, out, sizeof(out), levels, level_max, 0);
+    assert_int_equal(cosc_reader_peek_bundle(&writer, &timetag, &psize), COSC_EINVAL);
+    assert_int_equal(psize, -1);
+#endif
+    assert_memory_equal(&timetag, &untouched, sizeof(timetag));
+}
+
+static void test_level_accessors(void **state)
+{
+    // A bundle with one empty message, followed by four spare bytes.
+    static const unsigned char packet[] = {
+        0, 0, 0, 28, '#', 'b', 'u', 'n', 'd', 'l', 'e', 0,
+        0, 0, 0, 0, 0, 0, 0, 1,
+        0, 0, 0, 8, '/', 'a', 0, 0, ',', 0, 0, 0,
+        0, 0, 0, 0,
+    };
+    cosc_reader_setup(&reader, packet, sizeof(packet), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_serial_get_level(&reader), -1);
+    assert_int_equal(cosc_serial_get_available(&reader), 36);
+    assert_int_equal(cosc_reader_start_bundle(&reader, NULL), 20);
+    assert_int_equal(cosc_serial_get_level(&reader), 0);
+    assert_int_equal(cosc_serial_get_available(&reader), 12);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 12);
+    assert_int_equal(cosc_serial_get_level(&reader), 1);
+    assert_int_equal(cosc_serial_get_available(&reader), 0);
+    assert_int_equal(cosc_reader_end_message(&reader, 0), 0);
+    assert_int_equal(cosc_serial_get_level(&reader), 0);
+    // The bundle is exhausted, which a peek alone would report as an overrun.
+    assert_int_equal(cosc_serial_get_available(&reader), 0);
+    assert_int_equal(cosc_reader_peek_bundle(&reader, NULL, NULL), COSC_EOVERRUN);
+    assert_int_equal(cosc_reader_end_bundle(&reader), 0);
+    assert_int_equal(cosc_serial_get_level(&reader), -1);
+    assert_int_equal(cosc_serial_get_available(&reader), 4);
+
+    // A truncated bundle is not started, so no level opens.
+    cosc_reader_setup(&reader, packet, 30, levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_start_bundle(&reader, NULL), COSC_EOVERRUN);
+    assert_int_equal(cosc_serial_get_level(&reader), -1);
+    assert_int_equal(cosc_serial_get_available(&reader), 30);
+
+    cosc_reader_setup(&reader, packet, sizeof(packet), levels, level_max, COSC_SERIAL_PSIZE);
+    assert_int_equal(cosc_reader_start_bundle(&reader, NULL), 20);
+    assert_int_equal(cosc_reader_start_message(&reader, 0, 0, 0, 0), 12);
+    cosc_serial_reset(&reader);
+    assert_int_equal(cosc_serial_get_level(&reader), -1);
+    assert_int_equal(cosc_serial_get_available(&reader), 36);
+}
+
 // FIXME: perhaps the message is broken?
 // #ifndef COSC_NOARRAY
 // static void test_message_unfinished_array(void **state)
@@ -524,10 +783,16 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_message_unfinished_noarray, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_message_missing_payload, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_message_no_payload_required, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_value_type_checks, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_start_message_requires_comma, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_skip_element, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_peek_bundle_outputs, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_level_accessors, func_setup, func_teardown),
 #ifndef COSC_NOARRAY
         cmocka_unit_test_setup_teardown(test_message_array_payload_boundary, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_message_array, func_setup, func_teardown),
         cmocka_unit_test_setup_teardown(test_message_end_array_edge_cases, func_setup, func_teardown),
+        cmocka_unit_test_setup_teardown(test_value_array_delimiters, func_setup, func_teardown),
         // cmocka_unit_test_setup_teardown(test_message_unfinished_array, func_setup, func_teardown),
 #endif
     };
