@@ -101,7 +101,7 @@ elseif(NOT COSC_PATTERN_MAX MATCHES "^[1-9][0-9]*$" OR COSC_PATTERN_MAX GREATER_
 else()
     list(APPEND targets_compile_definitions -DCOSC_PATTERN_MAX=${COSC_PATTERN_MAX})
 endif()
-option(COSC_NOSTDINT "Do not include <stdint.h> (or <cstdint> if C++)." OFF)
+option(COSC_NOSTDINT "Do not include <stdint.h>." OFF)
 if(COSC_NOSTDINT)
     list(APPEND targets_compile_definitions -DCOSC_NOSTDINT)
 endif()

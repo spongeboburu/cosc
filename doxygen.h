@@ -1,7 +1,7 @@
 /**
  * @file doxygen.h
  * @brief Doxygen documentation for macros defined at compile time.
- * @note This file is not needed for building or using the cosc.
+ * @note This file is not needed for building or using cosc.
  */
 
 /**
@@ -10,7 +10,7 @@
 #define COSC_NOSTDLIB
 
 /**
- * Disable inclusion of `stdint.h` (or `cstdint` if C++).
+ * Disable inclusion of `stdint.h`.
  */
 #define COSC_NOSTDINT
 

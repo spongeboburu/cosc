@@ -18,6 +18,7 @@ almost anywhere, including unhosted environments without standard libraries.
 If you are looking for a more high level implementation with network support,
 perhaps <https://liblo.sourceforge.net/> is a better choice.
 
+
 ## Features and limitations
 
 *Features:*
@@ -78,10 +79,6 @@ comma in the pattern is optional. For example, `B[!sS]` matches `,Ti` and
 `,Ff`. The extension `#` matches a digit in addresses or a numeric type
 in typetags.
 
-The matcher uses two fixed bitsets without recursion or heap allocation.
-At the default limit of 1024 pattern bytes the bitsets occupy 264 bytes
-in total. For a pattern of length m and an input of length n, worst-case
-matching time is O(m × n + m + n), including validation.
 
 ## Building
 
@@ -139,7 +136,7 @@ Defined at compile and first include time:
 
 - `COSC_NOSTDLIB` for no use of the standard library.
   This will also remove the dump functions.
-- `COSC_NOSTDINT` to not include `stdint.h` (or `cstdint` if C++).
+- `COSC_NOSTDINT` to not include `stdint.h`.
 - `COSC_NOINT64` to typedef `cosc_int64` and `cosc_uint64` as cosc_64bits.
 - `COSC_NOFLOAT32` to typedef `cosc_float32` as cosc_uint32.
 - `COSC_NOFLOAT64` to typedef `cosc_float64` as cosc_64bits.
@@ -164,17 +161,6 @@ Type overrides (also at compile and first include time):
 - `COSC_TYPE_INT64` used to override typedef cosc_int64.
 - `COSC_TYPE_FLOAT64` used to override typedef cosc_float64.
 
-
-## Pointers and lengths
-
-Passing `NULL` with a positive length, size or capacity has undefined
-behavior unless the function explicitly allows it. For example,
-`cosc_address_validate(NULL, 0, &invalid)` checks an empty address and
-reports index 0. Passing `NULL` with a positive address length violates
-the caller's contract.
-
-The API documents exceptions such as sizing a write with a `NULL`
-destination, discarding decoded values and writing zero-filled blobs.
 
 ## Example uses
 
@@ -244,13 +230,7 @@ Write and read full message using a struct:
     );
 ```
 
-The serial API lets a bundle contain messages and other bundles. Each
-open bundle, message or blob uses one entry in the supplied levels array.
-Every bundle element has a four-byte size prefix. `COSC_SERIAL_PSIZE`
-controls whether top-level packets also have a prefix.
-
-Use `cosc_reader_peek_bundle()` to check for a bundle without advancing
-the reader or opening another level.
+The serial API can nest OSC elements.
 
 ```c
     #include "cosc.h"
@@ -272,24 +252,6 @@ the reader or opening another level.
         0 // No flags.
     );
 ```
-
-and then using the writer/reader API to basically push or pop data
-from the buffer.
-
-### 64-bit types on non-64 systems.
-
-Handling 64-bit types on systems without them involves a struct with
-most significant and least significant bits.
-
-```c
-struct cosc_64bits
-{
-    cosc_uint32 w[2];
-};
-```
-
-There's a few conversion helper functions, but you are free to manipulate
-the bits for `cosc_uint64`, `cosc_int64` and `cosc_float64` this way.
 
 
 ## License
